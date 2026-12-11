@@ -42,6 +42,7 @@ from tests.python.e2e.perf.router_policy.case_loader import (
     prepare_model,
 )
 from tests.python.e2e.perf.binaries import preflight_router_bin
+from tests.python.e2e.perf.router_policy.program_ttl import resolved_program_config
 from tests.python.e2e.perf.router_policy.log_summary import (
     ReplayValidator,
     print_failure_diagnostics,
@@ -60,6 +61,7 @@ from tests.python.helpers.process import (
     reserve_port,
     router_cmd,
     vllm_rs_serve_cmd,
+    vllm_serve_cmd,
 )
 
 
@@ -113,13 +115,25 @@ def open_cell(case: RouterPolicyCase, *, out_dir: Path | None) -> RouterPolicySt
         "RUST_LOG": os.environ.get("RUST_LOG", "info"),
         "AGENTX_TASK_STAGGER": str(case.task_stagger),
         "AGENTX_TASK_WAVES": str(int(case.task_waves)),
+        "AGENTX_PROGRAM_TTL_SECONDS": "",
     }
     if py_prefix:
         env["PATH"] = os.pathsep.join(
             p for p in (py_prefix, os.environ.get("PATH", "")) if p
         )
+    if case.router.get("enable_program_scheduling"):
+        env["AGENTX_PROGRAM_TTL_SECONDS"] = str(case.router["request_ttl_seconds"])
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(
+                None,
+                (
+                    str(Path(__file__).resolve().parents[5]),
+                    os.environ.get("PYTHONPATH", ""),
+                ),
+            )
+        )
     if case.agent_infer is not None:
-        existing = os.environ.get("PYTHONPATH", "").strip()
+        existing = env.get("PYTHONPATH", os.environ.get("PYTHONPATH", "")).strip()
         env["PYTHONPATH"] = (
             str(case.agent_infer)
             if not existing
@@ -311,6 +325,16 @@ def engine_command(run: RouterPolicyStack, i: int):
         }
         engine["disable_hybrid_kv_cache_manager"] = True
     engine["safetensors_load_strategy"] = "prefetch"
+    if getattr(run.case, "worker_protocol", "grpc") == "http":
+        return vllm_serve_cmd(
+            "vllm",
+            run.case.model,
+            host="127.0.0.1",
+            port=ports["http"][i],
+            served_model_name=run.case.served_model_name,
+            enable_prompt_tokens_details=True,
+            **engine,
+        )
     engine["kv_events_config"] = {
         "enable_kv_cache_events": True,
         "publisher": "zmq",
@@ -346,6 +370,8 @@ def start_workers(run: RouterPolicyStack, *, timeout: float = 1800) -> None:
             release_worker_port_holders(run.port_holders, i, case.worker_count)
             _release_kv_port_holders(run, i)
             worker_env = run.env | {"CUDA_VISIBLE_DEVICES": run.gpus[i]}
+            if getattr(case, "worker_protocol", "grpc") == "http":
+                worker_env["VLLM_USE_RUST_FRONTEND"] = "0"
             if case.prefill_count:
                 run.nixl_port_holders[i].close()
                 run.nixl_port_holders[i] = None
@@ -429,6 +455,15 @@ def router_command(run: RouterPolicyStack):
             cmd.extend(["--prefill", url])
         for url in urls[prefill_count:]:
             cmd.extend(["--decode", url])
+    program = resolved_program_config(run)
+    if program is not None:
+        cmd.extend(
+            [
+                "--enable-program-scheduling",
+                "--program-scheduling-config-json",
+                json.dumps(program),
+            ]
+        )
     return cmd
 
 
@@ -598,6 +633,8 @@ def _require_resolved_kv_events(run: RouterPolicyStack) -> None:
     ``Control.GetKvEventSources``. Their OpenAI HTTP port answers 404 for
     ``/kv_event_sources``.
     """
+    if getattr(run.case, "worker_protocol", "grpc") == "http":
+        return
 
     ports = run.ports
     scheme = str(run.case.router.get("protocol", "grpc"))
@@ -701,6 +738,10 @@ from agentinfer.agentbench.replay.executor import ReplayExecutor
 from agentinfer.agentbench.replay.transport import ReplayTransport
 from agentinfer.agentcache.entrypoints.cli.main import main
 
+if _ttl := os.environ.get("AGENTX_PROGRAM_TTL_SECONDS"):
+    from tests.python.e2e.perf.router_policy.program_ttl import install_request_ttl
+    install_request_ttl(ReplayTransport, float(_ttl))
+
 _validate_tracelab_context = ReplayTransport.validate_tracelab_context
 
 async def _validate_against_worker_http(self, plan, warmup_tokens):
@@ -771,7 +812,7 @@ raise SystemExit(main(["vllm", *sys.argv[1:]]))
                 )
             )
             print(f"ROUTER_READY {time.monotonic() - started:.0f}s", flush=True)
-        except (OSError, RuntimeError, TimeoutError) as exc:
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             cleanup(run)
             print_failure_diagnostics(run, hint=str(exc))
             raise SystemExit(1) from exc

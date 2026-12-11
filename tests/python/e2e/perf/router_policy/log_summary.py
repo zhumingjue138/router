@@ -18,6 +18,7 @@ from tests.python.e2e.perf.router_policy.case_loader import (
     router_policy_result_path,
 )
 from tests.python.e2e.perf.result_metadata import add_missing_metadata
+from tests.python.e2e.perf.router_policy.program_ttl import mechanism_checks
 
 if TYPE_CHECKING:
     from tests.python.e2e.perf.router_policy.stack_launcher import RouterPolicyStack
@@ -257,6 +258,12 @@ def _router_policy_checks(run: RouterPolicyStack) -> dict[str, Any]:
     """Check index/affinity activity from the final snapshot of this cell's router."""
 
     checks: dict[str, Any] = {"errors": []}
+    router = getattr(run.case, "router", {})
+    if router.get("enable_program_scheduling"):
+        return mechanism_checks(
+            run.out / "after/router.prom",
+            expected_ttl_seconds=router["request_ttl_seconds"],
+        )
     if run.case.policy not in {"kv_aware", "kv_aware_aff"}:
         return checks
     placement_metric = "vllm_router_kv_placement_lookups_total"
@@ -573,6 +580,10 @@ def write_calibration(
         "snapshot_errors": list(snapshot_errors or []),
         "prefill": _prefill_metrics(run),
         "router_policy_checks": _router_policy_checks(run),
+        "program_scheduling_enabled": bool(
+            getattr(case, "router", {}).get("enable_program_scheduling")
+        ),
+        "request_ttl_seconds": getattr(case, "router", {}).get("request_ttl_seconds"),
         "replay_validation": replay_validator(result_dir, rows, task_num=case.task_num),
     }
     missing_metrics = [

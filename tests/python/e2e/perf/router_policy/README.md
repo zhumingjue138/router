@@ -1,5 +1,10 @@
 # router_policy — TraceLab and AgentX cold replay, router policy × concurrency
 
+For the opt-in L4 four-card **Program TTL-only** cases without KV-aware routing,
+see [Program TTL only](program_ttl.md). Those cases require an explicit model
+and use HTTP Program scheduling with a fixed request TTL; their initial numerical
+baselines remain unset until model selection and L4 calibration.
+
 Each **scenario JSON** under `cases/` is one routing scenario. `benchmark_params.max-concurrency` is `[8]` for merged and PD cases. Pytest collects one cell per scenario, such as `pd_merge_cache_aware/c8` or `pd_disagg_cache_aware/c8`.
 
 - **`runtime`** — paths **relative to vllm-router repo root** where applicable. **`MODEL`** overrides `runtime.model`. **`AGENTX_PYTHON`** (or `PYTHON`) overrides the pytest interpreter. The CI image runs `vllm-router` from `PATH` (`/usr/local/bin`) and `vllm-rs` from the installed `vllm` package.
@@ -9,7 +14,7 @@ Each **scenario JSON** under `cases/` is one routing scenario. `benchmark_params
 - **`benchmark_params`** — `max-concurrency`, task-num, and the rest of the replay settings. pytest requires **all** replay requests to succeed and match the complete replay plan.
 
 The merged cases run eight sessions, with serial requests within each session.
-The PD cases replay 16 distinct AgentX sessions in two waves. Each wave starts
+The non-TTL PD cases replay 16 distinct AgentX sessions in two waves. Each wave starts
 one long fan-out session and seven short serial sessions together. The second
 wave starts as soon as all eight sessions in the first wave finish. The `c`
 label sets the session-concurrency limit, and `max_inflight=2` caps requests

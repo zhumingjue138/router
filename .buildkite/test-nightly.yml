@@ -188,7 +188,7 @@ steps:
         env:
           AGENTX_CELL_GAP_SEC: "${AGENTX_CELL_GAP_SEC:-15}"
           AGENTX_PORT_SETTLE_SEC: "${AGENTX_PORT_SETTLE_SEC:-5}"
-        command: python -m pytest -sv tests/python/e2e/perf/router_policy/test_router_policy_scenarios.py -k 'pd_merge and c8'
+        command: python -m pytest -sv tests/python/e2e/perf/router_policy/test_router_policy_scenarios.py -k 'pd_merge and c8 and not program_ttl'
         # Performance JSON for the dashboard, plus the cell files used to diagnose a run.
         artifact_paths:
           - "tests/python/e2e/results/perf/router_policy/**/*"
@@ -205,8 +205,45 @@ steps:
         env:
           AGENTX_CELL_GAP_SEC: "${AGENTX_CELL_GAP_SEC:-15}"
           AGENTX_PORT_SETTLE_SEC: "${AGENTX_PORT_SETTLE_SEC:-5}"
-        command: python -m pytest -sv tests/python/e2e/perf/router_policy/test_router_policy_scenarios.py -k 'pd_disagg and c8'
+        command: python -m pytest -sv tests/python/e2e/perf/router_policy/test_router_policy_scenarios.py -k 'pd_disagg and c8 and not program_ttl'
         # Performance JSON for the dashboard, plus the cell files used to diagnose a run.
+        artifact_paths:
+          - "tests/python/e2e/results/perf/router_policy/**/*"
+          - "tests/python/e2e/run/perf/router_policy/c*-*/**/*"
+
+      # ============================================================================
+      # Model selection is intentionally pending. Set PROGRAM_TTL_MODEL to enable
+      # these L4-only lanes; null baselines are calibration, not latency gates.
+      - label: ":bar_chart: Perf · Program TTL Only · PD Merge (c8)"
+        key: "program-ttl-pd-merge-perf-e2e"
+        if: build.env("ROCM_ONLY") != "1" && build.env("PROGRAM_TTL_MODEL") != null && build.env("PROGRAM_TTL_MODEL") != ""
+        timeout_in_minutes: 90
+        mirror_hardwares: l4_4
+        depends_on:
+          - "upload-nightly-pipeline"
+          - "image-build"
+        env:
+          MODEL: "${PROGRAM_TTL_MODEL:-}"
+          AGENTX_CELL_GAP_SEC: "${AGENTX_CELL_GAP_SEC:-15}"
+          AGENTX_PORT_SETTLE_SEC: "${AGENTX_PORT_SETTLE_SEC:-5}"
+        command: python -m pytest -sv tests/python/e2e/perf/router_policy/test_router_policy_scenarios.py -k 'pd_merge and program_ttl and c8'
+        artifact_paths:
+          - "tests/python/e2e/results/perf/router_policy/**/*"
+          - "tests/python/e2e/run/perf/router_policy/c*-*/**/*"
+
+      - label: ":bar_chart: Perf · Program TTL Only · PD Disaggregated (c8)"
+        key: "program-ttl-pd-disagg-perf-e2e"
+        if: build.env("ROCM_ONLY") != "1" && build.env("PROGRAM_TTL_MODEL") != null && build.env("PROGRAM_TTL_MODEL") != ""
+        timeout_in_minutes: 180
+        mirror_hardwares: l4_4
+        depends_on:
+          - "upload-nightly-pipeline"
+          - "image-build"
+        env:
+          MODEL: "${PROGRAM_TTL_MODEL:-}"
+          AGENTX_CELL_GAP_SEC: "${AGENTX_CELL_GAP_SEC:-15}"
+          AGENTX_PORT_SETTLE_SEC: "${AGENTX_PORT_SETTLE_SEC:-5}"
+        command: python -m pytest -sv tests/python/e2e/perf/router_policy/test_router_policy_scenarios.py -k 'pd_disagg and program_ttl and c8'
         artifact_paths:
           - "tests/python/e2e/results/perf/router_policy/**/*"
           - "tests/python/e2e/run/perf/router_policy/c*-*/**/*"

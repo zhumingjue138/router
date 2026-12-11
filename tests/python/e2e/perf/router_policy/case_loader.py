@@ -17,6 +17,7 @@ from typing import Any
 from urllib.request import urlopen
 
 from tests.python.e2e.perf.path import get_perf_results_dir, get_perf_run_dir
+from tests.python.e2e.perf.router_policy.program_ttl import ttl_settings
 
 RUN_SUFFIX_ENV = "AGENTX_RUN_SUFFIX"
 
@@ -292,7 +293,11 @@ def resolve_runtime(case: dict[str, Any]) -> dict[str, Any]:
     )
 
     rt["router_binary"] = _ROUTER_BIN
-    rt["vllm_rs"] = _vllm_rs_bin()
+    rt["vllm_rs"] = (
+        _vllm_rs_bin()
+        if (case.get("workers") or {}).get("protocol", "grpc") == "grpc"
+        else ""
+    )
 
     for key in _PATH_KEYS:
         val = str(rt.get(key, "") or "").strip()
@@ -347,6 +352,7 @@ class RouterPolicyCase:
     task_waves: bool
     per_worker: dict[str, Any]
     router: dict[str, Any]
+    worker_protocol: str = "grpc"
 
 
 def concurrency_levels(case: dict[str, Any]) -> list[int]:
@@ -403,16 +409,36 @@ def load_router_policy_case(
     trace_type = str(runtime.get("trace_type") or "tracelab")
     agent_infer = str(runtime.get("agent_infer") or "").strip()
     worker_count = int(workers.get("count", 4))
+    worker_protocol = str(workers.get("protocol", "grpc"))
+    if worker_protocol not in {"grpc", "http"}:
+        raise ValueError(f"{case_id}: unsupported worker protocol {worker_protocol}")
     prefill_count = int(workers.get("prefill_count", 0))
     if not 0 <= prefill_count < worker_count:
         raise ValueError(
             f"{case_id}: invalid prefill_count {prefill_count} for {worker_count} workers"
         )
+    program = ttl_settings(router, prefill_count=prefill_count)
+    if worker_protocol == "http" and (
+        program is None or router.get("protocol") != "http"
+    ):
+        raise ValueError(
+            f"{case_id}: HTTP workers are supported for HTTP Program TTL cases"
+        )
+    protocol = router.get("protocol", "grpc")
     if prefill_count and (
-        router.get("protocol", "grpc") != "grpc"
+        (protocol != "grpc" and not (protocol == "http" and program is not None))
         or int((workers.get("per_worker") or {}).get("cpu_kv_bytes", 0))
     ):
-        raise ValueError(f"{case_id}: PD requires gRPC and GPU KV transfer")
+        raise ValueError(
+            f"{case_id}: PD requires gRPC and GPU KV transfer; HTTP is supported for Program TTL"
+        )
+    if (
+        program is not None
+        and int((workers.get("per_worker") or {}).get("tensor_parallel_size", 1)) != 1
+    ):
+        raise ValueError(
+            f"{case_id}: automatic TTL capacity resolution requires TP1 workers"
+        )
     task_stagger = float(bench.get("task_stagger", 0))
     task_waves = bool(bench.get("task_waves", False))
     if task_waves and task_stagger > 0:
@@ -453,6 +479,7 @@ def load_router_policy_case(
         task_waves=task_waves,
         per_worker=dict(workers.get("per_worker") or {}),
         router=router,
+        worker_protocol=worker_protocol,
     )
 
 
