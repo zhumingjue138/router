@@ -1,0 +1,17 @@
+{
+  "prefill_ip": "10.145.22.112",
+  "decode_ip": "10.145.22.113",
+  "interface": "enp196s0f0",
+  "prefill_container": "router-blog-fix2",
+  "decode_container": "router-blog-fix2",
+  "decode_ssh": "root@10.145.22.113",
+  "decode_ssh_port": 22,
+  "model": "/home/models/Eco-Tech/DeepSeek-V4.1-Flash-1017-w4a8",
+  "worker_python": "python3",
+  "agentx_bin": "/usr/local/python3.12.16/bin/agentx",
+  "prefill_kv_base": 31000,
+  "decode_kv_base": 30100,
+  "worker_environment": {},
+  "expected_agentx": "1.0.14",
+  "expected_transformers": "5.19.0"
+}

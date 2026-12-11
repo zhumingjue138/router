@@ -1,0 +1,40 @@
+{
+  "date": "2026-12-09",
+  "scope": "Integrate current baseline Router launcher and a complete per-host/per-container operation guide; preserve historical README and archives.",
+  "checks": [
+    {
+      "command": "bash -n start_prefill.sh start_decode.sh prefill_cli.sh decode_cli.sh start_pd_baseline_router.sh validation-agentx-command.sh",
+      "result": "passed"
+    },
+    {
+      "command": "python3 -m unittest -v test_pd_workers test_start_pd_baseline_router",
+      "result": "12 passed",
+      "log": "validation-v5-tests.log"
+    },
+    {
+      "command": "python3 -m py_compile pd_workers.py inspect_pd_ports.py probe_handoff.py",
+      "result": "passed"
+    },
+    {
+      "command": "compile embedded Python snippets from STEP-BY-STEP.txt without execution",
+      "result": "2 passed"
+    }
+  ],
+  "observed_from_user_logs": {
+    "http_workers": "4 Prefill and 16 Decode healthy",
+    "router": "v0.1.15 baseline registered all 20 endpoints",
+    "kv_transfer": "failed ret=-1; same request returned DONE",
+    "last_network_probe": "113 to P TE RPC 10.145.22.112:16370 returned No route to host"
+  },
+  "not_run_on_development_machine": [
+    "A3 model startup",
+    "Remote firewall changes",
+    "Successful end-to-end Mooncake KV transfer",
+    "Formal AgentX benchmark"
+  ],
+  "not_included": [
+    "both P/D integration",
+    "Automatic two-host cold-start benchmark matrix controller"
+  ],
+  "entry_guide": "STEP-BY-STEP.txt"
+}

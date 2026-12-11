@@ -1,0 +1,45 @@
+{
+  "checked_date": "2026-12-09",
+  "personal": {
+    "repository": "https://github.com/LiangTengwen/router.git",
+    "branch": "refactor-pd",
+    "commit": "52b3662db41b68275e174bc66e7291fe8da76e28",
+    "commit_time": "2026-12-09T02:31:59Z",
+    "package_version": "0.1.17",
+    "previous_mixed_commit": "d6d2811e386acc51dca5d5999b32aee568f6282f",
+    "commit_url": "https://github.com/LiangTengwen/router/commit/52b3662db41b68275e174bc66e7291fe8da76e28",
+    "new_feature_opt_in": "VLLM_ROUTER_PD_WSPT_PREFILL_TOKENS; explicitly set to 0 in this package"
+  },
+  "baseline": {
+    "repository": "https://github.com/vllm-project/router.git",
+    "tag": "v0.1.15",
+    "commit": "1fbcde7443d75b36befb61bc081f64c2a1f13a4b"
+  },
+  "worker": {
+    "vllm": "0.32.0 with PR68044 backport and rebuilt Rust frontend",
+    "patch_commit": "f5fae69c3e78eb82ed475e792ad458993a5ffc36",
+    "image": "quay.io/ascend/vllm-ascend:v0.32.0rc1-a3",
+    "model": "/home/models/Eco-Tech/DeepSeek-V4.1-Flash-1017-w4a8",
+    "documentation": "https://docs.vllm.ai/projects/ascend/en/v0.32.0rc/tutorials/models/DeepSeek-V4.1-Flash.html#52-1p1d-pd-disaggregated-deployment"
+  },
+  "client": {
+    "agentx_harness": "1.0.14",
+    "transformers": "5.19.0"
+  },
+  "source_evidence": {
+    "router_pd_dispatch": "src/routers/http/vllm_pd_router.rs: process_grpc_two_stage; Nixl pull JSON clone branch",
+    "kv_config": "src/kv_index/config.rs; base-URL manual P layout, native Control.GetKvEventSources for live rank/endpoints/topics",
+    "worker_native_discovery": "https://github.com/vllm-project/vllm/blob/v0.32.0/rust/src/server/src/grpc/control.rs",
+    "grpc_rank_binding": "src/routers/http/dp_utils.rs expand_dp_ranks; explicit @rank with fallback bound 16, no URL expansion",
+    "layout_file": "src/kv_index/config/layout_file.rs",
+    "program_validation": "src/config/validation.rs: validate_program_scheduling",
+    "transfer_success_log": "https://github.com/vllm-project/vllm-ascend/blob/v0.32.0rc1/vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake_hybrid_connector.py#L819-L836"
+  },
+  "not_run": [
+    "A3 remote SSH connectivity",
+    "ARM Router compilation",
+    "NPU model execution",
+    "real inter-host Mooncake transfer",
+    "AgentX benchmark on either A3"
+  ]
+}

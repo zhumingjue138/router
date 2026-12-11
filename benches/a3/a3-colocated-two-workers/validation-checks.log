@@ -1,0 +1,5 @@
+$ C:\Users\zmj\AppData\Local\Programs\Python\Python312\python.exe -m ruff check test-results\a3-colocated-two-workers
+All checks passed!
+
+$ C:\Users\zmj\AppData\Local\Programs\Python\Python312\python.exe -m ruff format --check test-results\a3-colocated-two-workers
+18 files already formatted

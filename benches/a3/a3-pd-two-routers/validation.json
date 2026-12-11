@@ -1,0 +1,27 @@
+{
+  "created_utc": "2026-12-09T08:49:07.917885+00:00",
+  "platform": "Offline Windows Python 3.12 plus Ubuntu WSL x86_64; not A3",
+  "unit_tests": {
+    "matrix_and_process_ownership": 13,
+    "worker_and_baseline_regressions": 12,
+    "passed": 25,
+    "failed": 0
+  },
+  "commands": [
+    "python3 -m unittest -v test_pd_matrix",
+    "(cd workers && python3 -m unittest -v test_pd_workers test_start_pd_baseline_router)",
+    "python3 -m compileall -q .",
+    "bash -n run_both.sh run_consistent_hash.sh workers/start_prefill.sh workers/start_decode.sh workers/start_pd_baseline_router.sh",
+    "python -m ruff check build_routers.py pd_config.py node_control.py run_pd_matrix.py run_client.py probe_pd.py start_router.py copy_decode_snapshot.py capture_metrics.py test_pd_matrix.py export_agentx_matrix.py"
+  ],
+  "raw_log": "validation-tests.log",
+  "syntax_compile_lint": "passed",
+  "not_run": [
+    "A3 SSH/connectivity",
+    "ARM Router compilation",
+    "NPU model execution",
+    "inter-host Mooncake transfer",
+    "real AgentX workload"
+  ],
+  "operational_acceptance": "Run --probe-only first on A3; require correct answer plus matching successful Decode transfer log. Formal runs cold-start again."
+}

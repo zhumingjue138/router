@@ -1,0 +1,54 @@
+[
+  {
+    "check": "all Python files parse",
+    "passed": true
+  },
+  {
+    "check": "run_matrix.py --help",
+    "passed": true
+  },
+  {
+    "check": "run_worker.py --help",
+    "passed": true
+  },
+  {
+    "check": "start_router.py --help",
+    "passed": true
+  },
+  {
+    "check": "run_client.py --help",
+    "passed": true
+  },
+  {
+    "check": "build_routers.py --help",
+    "passed": true
+  },
+  {
+    "check": "probe_mixed.py --help",
+    "passed": true
+  },
+  {
+    "check": "capture_metrics.py --help",
+    "passed": true
+  },
+  {
+    "check": "show_commands.py --help",
+    "passed": true
+  },
+  {
+    "check": "export_agentx_matrix.py --help",
+    "passed": true
+  },
+  {
+    "check": "node_control.py --help",
+    "passed": true
+  },
+  {
+    "check": "run_both.sh bash -n / LF",
+    "passed": true
+  },
+  {
+    "check": "run_consistent_hash.sh bash -n / LF",
+    "passed": true
+  }
+]

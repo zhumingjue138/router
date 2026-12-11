@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-08",
+  "checks": [
+    {
+      "command": "bash -n start_prefill.sh start_decode.sh",
+      "result": "passed"
+    },
+    {
+      "command": "python3 -m unittest -v test_pd_workers",
+      "result": "6 passed",
+      "log": "validation-tests.log"
+    },
+    {
+      "command": "python -m py_compile pd_workers.py probe_handoff.py test_pd_workers.py",
+      "result": "passed"
+    }
+  ],
+  "nodes": {
+    "prefill": {
+      "ip": "10.145.22.112",
+      "interface": "enp196s0f0",
+      "dp": 4,
+      "pcp": 4,
+      "tp": 1
+    },
+    "decode": {
+      "ip": "10.145.22.113",
+      "interface": "enp196s0f0",
+      "dp": 16,
+      "pcp": 1,
+      "tp": 1
+    }
+  },
+  "defaults": {
+    "max_model_len": 150000,
+    "official_reference_max_model_len": 1048576,
+    "prefill_progress": true
+  },
+  "not_run": [
+    "Real two-node worker launch",
+    "Real Mooncake KV transfer",
+    "Router P/D integration and A/B benchmarking"
+  ],
+  "scope": "Worker launch and handoff inspection only; retain Router both/consistent_hash objectives for the separate protocol/topology integration.",
+  "review_cli": {
+    "files": [
+      "prefill_cli.sh",
+      "decode_cli.sh",
+      "CLI-for-review.txt"
+    ],
+    "checks": "bash -n prefill_cli.sh decode_cli.sh passed",
+    "scope": "Raw vllm CLI export for review; excludes the audited launcher and cross-node lifecycle controller. Not run on A3."
+  }
+}

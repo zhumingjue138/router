@@ -1,0 +1,50 @@
+{
+  "platform": "linux",
+  "scope": "Offline only; no A3, SSH, Docker, NPU, Router binary or AgentX service execution",
+  "checks": [
+    {
+      "kit": "a3-colocated-two-workers",
+      "check": "Python / JSON syntax and packaged checksums",
+      "passed": true
+    },
+    {
+      "kit": "a3-colocated-two-workers",
+      "check": "bash -n and LF endings",
+      "passed": true
+    },
+    {
+      "kit": "a3-pd-two-routers",
+      "check": "Python / JSON syntax and packaged checksums",
+      "passed": true
+    },
+    {
+      "kit": "a3-pd-two-routers",
+      "check": "bash -n and LF endings",
+      "passed": true
+    }
+  ],
+  "test_runs": [
+    {
+      "directory": "a3-colocated-two-workers",
+      "command": "python3 -m unittest -v test_mixed",
+      "tests": 20,
+      "skipped": 0,
+      "exitcode": 0
+    },
+    {
+      "directory": "a3-pd-two-routers",
+      "command": "python3 -m unittest -v test_pd_matrix",
+      "tests": 13,
+      "skipped": 0,
+      "exitcode": 0
+    },
+    {
+      "directory": "a3-pd-two-routers/workers",
+      "command": "python3 -m unittest -v test_pd_workers test_start_pd_baseline_router",
+      "tests": 12,
+      "skipped": 0,
+      "exitcode": 0
+    }
+  ],
+  "passed": true
+}

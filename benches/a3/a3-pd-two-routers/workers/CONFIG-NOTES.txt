@@ -1,0 +1,45 @@
+A3 P/D worker 配置对照（2026-12-08，1M 更正版）
+
+依据官网 A3 页签的 5.2.1.2 Prefill 和 5.2.1.3 Decode。
+初版材料默认沿用混部 150000；根据本轮 P/D 对齐官网的要求，两端现均为 1048576。
+
+对齐官网的角色核心参数：
+  Prefill DP4 / PCP4 / TP1；Decode DP16 / PCP1 / TP1
+  两端 --max-model-len 1048576
+  Prefill batch tokens=8192，max seqs=16，memory utilization=0.9
+  Decode batch tokens=512，max seqs=72，memory utilization=0.95
+  两端 seed=1024，block size=128，Ascend W4A8，DSpark=5
+  Prefill enforce-eager，prefix cache ON，SWA bounded replay ON
+  Decode async scheduling，FULL_DECODE_ONLY，prefix cache OFF，SWA replay OFF
+  Prefill enable_fused_mc2=2，enable_flashcomm1=false，共享 expert multistream OFF
+  Decode NPUGraph ex ON，static kernel OFF，共享 expert multistream ON，recompute ON
+  两端 Engram cpu_offload=true、dp_shared_memory=true
+  MooncakeHybridConnector：P=producer，D=consumer，base ports=30000/30100
+  两端 connector 全局布局均为 prefill DP4/TP1、decode DP16/TP1，PCP单独配置
+  P HCCL_BUFFSIZE=1024 / AIV，D HCCL_BUFFSIZE=4096
+  每个角色用自己的业务 IP 作为 DP coordinator，RPC port=12321
+  HTTP API ports：P 7100..7103；D 7100..7115
+
+实验接入/诊断额外项，不能描述为官方原文命令：
+  --grpc-port：P 17100..17103；D 17100..17115
+  VLLM_USE_RUST_FRONTEND=1，以及已重建 Rust frontend 的选择
+  --enable-prefill-progress（依赖前面准备的 PR68044 backport）
+  --kv-events-config、--prefix-caching-hash-algo sha256_cbor、固定 PYTHONHASHSEED
+  --language-model-only：当前实验为文本请求
+  pinned_reserve_segment_size_mb:256：沿用旧 A3 已解决 host-pinned OOM 的设置
+  --data-parallel-size-local 1：显式指定每个 launcher 子进程只启动自己的一个 DP rank
+  VLLM_HOST_IP：显式固定 Mooncake 对外公布的本机地址
+  worker-audit：只采集实际运行布局；CLI审阅版不附带这层诊断代码
+  网卡/IP/模型路径替换为用户两台真实部署参数
+
+worker 的 --max-model-len 是容量；AgentX 的 --max-context-length 控制工作负载筛选。
+两者需要分别明确设置，不因 worker 改为 1M 就自动改变 AgentX 的 trace 样本。
+这次更正只针对 P/D 材料，之前的单机混部配置仍按它自己的记录保留。
+
+本包仍只完成 worker 启动和 handoff 探测准备；两个 Router 的 P/D 交接兼容性、
+完整跨机冷启动控制与真实 1M NPU 运行尚未通过本机工具实际验证。
+
+官方来源：
+https://docs.vllm.ai/projects/ascend/en/v0.32.0rc/tutorials/models/DeepSeek-V4.1-Flash.html#5212-start-the-prefill-node
+https://docs.vllm.ai/projects/ascend/en/v0.32.0rc/tutorials/models/DeepSeek-V4.1-Flash.html#5213-start-the-decode-node
+https://docs.vllm.ai/projects/ascend/en/v0.32.0rc/tutorials/models/DeepSeek-V4.1-Flash.html#5215-key-parameter-descriptions

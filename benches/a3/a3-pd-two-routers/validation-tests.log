@@ -1,0 +1,37 @@
+test_baseline_stays_http_and_does_not_inherit_personal_features (test_pd_matrix.ConfigTests.test_baseline_stays_http_and_does_not_inherit_personal_features) ... ok
+test_both_acceptance_requires_observed_verified_kv_work (test_pd_matrix.ConfigTests.test_both_acceptance_requires_observed_verified_kv_work) ... ok
+test_both_pins_each_global_dp_rank_to_its_real_publisher (test_pd_matrix.ConfigTests.test_both_pins_each_global_dp_rank_to_its_real_publisher) ... ok
+test_dry_run_writes_eight_runs_without_subprocesses (test_pd_matrix.ConfigTests.test_dry_run_writes_eight_runs_without_subprocesses) ... ok
+test_export_preserves_each_arms_distinct_binary_and_commit (test_pd_matrix.ConfigTests.test_export_preserves_each_arms_distinct_binary_and_commit) ... ok
+test_inspector_rejects_silent_transfer_failure_even_with_success_logs (test_pd_matrix.ConfigTests.test_inspector_rejects_silent_transfer_failure_even_with_success_logs) ... ok
+test_missing_rank_capacity_or_wrong_plan_refuses_both (test_pd_matrix.ConfigTests.test_missing_rank_capacity_or_wrong_plan_refuses_both) ... ok
+test_router_receipt_rejects_stale_same_version_personal_binary (test_pd_matrix.ConfigTests.test_router_receipt_rejects_stale_same_version_personal_binary) ... ok
+test_ssh_preserves_spaces_and_shell_metacharacters_in_paths (test_pd_matrix.ConfigTests.test_ssh_preserves_spaces_and_shell_metacharacters_in_paths) ... ok
+test_worker_start_failure_stops_both_jobs_and_preserves_failed_status (test_pd_matrix.ConfigTests.test_worker_start_failure_stops_both_jobs_and_preserves_failed_status) ... ok
+test_readiness_rejects_listener_owned_by_another_service (test_pd_matrix.ProcessTests.test_readiness_rejects_listener_owned_by_another_service) ... ok
+test_stale_pid_identity_is_never_signalled (test_pd_matrix.ProcessTests.test_stale_pid_identity_is_never_signalled) ... ok
+test_stop_cleans_descendant_new_session_and_keeps_unrelated_process (test_pd_matrix.ProcessTests.test_stop_cleans_descendant_new_session_and_keeps_unrelated_process) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 2.195s
+
+OK
+test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ (test_pd_workers.ConfigurationTests.test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ) ... ok
+test_custom_kv_base_is_used_by_precheck_and_every_rank_without_changing_decode (test_pd_workers.ConfigurationTests.test_custom_kv_base_is_used_by_precheck_and_every_rank_without_changing_decode) ... ok
+test_custom_kv_range_must_fit_tcp_ports_and_not_overlap_other_role_ports (test_pd_workers.ConfigurationTests.test_custom_kv_range_must_fit_tcp_ports_and_not_overlap_other_role_ports) ... ok
+test_dry_run_generates_four_prefill_and_sixteen_decode_commands (test_pd_workers.ConfigurationTests.test_dry_run_generates_four_prefill_and_sixteen_decode_commands) ... Role directory: /tmp/tmp9errusqx/prefill-20261209-164807-a85f0c; 4 engines; TP1/PCP4
+Role directory: /tmp/tmp9errusqx/decode-20261209-164807-447d3b; 16 engines; TP1/PCP1
+ok
+test_each_role_uses_exactly_sixteen_nonoverlapping_devices (test_pd_workers.ConfigurationTests.test_each_role_uses_exactly_sixteen_nonoverlapping_devices) ... ok
+test_port_check_reports_all_conflicts_and_preserves_their_owners (test_pd_workers.ConfigurationTests.test_port_check_reports_all_conflicts_and_preserves_their_owners) ... ok
+test_stop_cleans_owned_group_and_leaves_unrelated_process_alive (test_pd_workers.ConfigurationTests.test_stop_cleans_owned_group_and_leaves_unrelated_process_alive) ... ok
+test_no_handoff_stops_before_requesting_decode (test_pd_workers.HandoffTests.test_no_handoff_stops_before_requesting_decode) ... ok
+test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields (test_pd_workers.HandoffTests.test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields) ... ok
+test_debug_output_before_exact_baseline_version_is_accepted (test_start_pd_baseline_router.VersionGateTests.test_debug_output_before_exact_baseline_version_is_accepted) ... ok
+test_personal_branch_version_is_rejected_before_launch (test_start_pd_baseline_router.VersionGateTests.test_personal_branch_version_is_rejected_before_launch) ... ok
+test_version_suffix_or_debug_path_cannot_pass_as_exact_tag_version (test_start_pd_baseline_router.VersionGateTests.test_version_suffix_or_debug_path_cannot_pass_as_exact_tag_version) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.254s
+
+OK

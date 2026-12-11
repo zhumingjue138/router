@@ -1,0 +1,464 @@
+A3 DeepSeek P/D 基线：完整操作顺序（2026-12-09，v5）
+
+先读本文件，再执行。每个步骤都标明执行位置和通过标准。
+本指南针对完整 DeepSeek-V4.1-Flash W4A8，两台均使用全部 16 个逻辑 NPU。
+不是 Qwen3-0.6B 包；不改变旧的单机混部矩阵。
+
+目标配置：
+  112 Prefill：10.145.22.112，enp196s0f0，DP4/PCP4/TP1。
+  113 Decode：10.145.22.113，enp196s0f0，DP16/PCP1/TP1。
+  workers：镜像原有 editable vLLM 0.32.0 + PR68044 backport + 已重建 Rust frontend。
+  worker connector：MooncakeHybridConnector；两端 max-model-len=1048576。
+  当前避让后的 P KV handshake=31000..31015；D handshake=30100..30115。
+  Router：官方 v0.1.15，一致性 hash，HTTP 127.0.0.1:18490，metrics 127.0.0.1:28510。
+  Router 的 --kv-connector nixl 选择响应交接参数透传；实际 KV 数据面仍是 Mooncake Ascend。
+
+当前证据与限制：
+  用户机器已观测到 4P/16D HTTP 全健康，基线 Router 已注册全部 20 个 API。
+  已观测到真实请求在 KV 传输失败后仍返回 [DONE]，同一请求 ID 对应 ret=-1。
+  先前 113->112:31015 元数据接收超时；后续定位到 P 的实际引擎 RPC 112:16370 不可达。
+  最后给出了仅允许两台对端 IP 访问 TCP 的运行时防火墙规则；尚未收到其修复成功证据。
+  因而本包不标记完整双机 KV 传输或性能测试已通过。
+  both 的 P/D 联调与跨机自动冷启动矩阵控制器仍不在本包内。
+
+目录及文件职责：
+  a3-pd-worker-kit/STEP-BY-STEP.txt       本指南，按最新顺序执行。
+  a3-pd-worker-kit/README.txt             原始说明及历史追加记录。
+  a3-pd-worker-kit/start_prefill.sh       112 上的 P launcher，转交 pd_workers.py。
+  a3-pd-worker-kit/start_decode.sh        113 上的 D launcher，转交 pd_workers.py。
+  a3-pd-worker-kit/pd_workers.py          本机 ranks 生命周期、端口预检查、实际命令记录。
+  a3-pd-worker-kit/start_pd_baseline_router.sh  112 上的基线 Router 启动器，v5 已收进包内。
+  a3-pd-worker-kit/inspect_pd_ports.py    启动前的端口/占用 PID 诊断。
+  a3-pd-worker-kit/probe_handoff.py       直接 P0->D0 交接诊断，绕过 Router；不是基线成功判据。
+  prefill_cli.sh / decode_cli.sh         原始 worker CLI 审阅版，默认 P KV 仍为 30000。
+
+本指南统一调用 start_prefill.sh，并显式传 --kv-base-port 31000。
+新版 Router 脚本直接放在材料包里，不再要求额外创建 BLOG_ROOT/start_pd_baseline_router.sh。
+你之前放在 BLOG_ROOT 根目录的同名脚本可以保留，本指南只使用包内这份。
+
+============================================================
+步骤 1：放置材料，准备环境变量
+执行位置：112 容器和 113 容器，各执行一次
+目的：使用相同材料路径和 DeepSeek 模型，加载已保存的真实二进制路径。
+
+将 v5 zip 解压到两台各自的 router-blog 目录，得到：
+  /home/xxx/router-blog/a3-pd-worker-kit
+zip 文件版本号不会改变包内目录名。已有 workers 运行时，不要为了更新说明重启它们。
+更新同名目录前保留旧文件或将旧目录改名归档；同名脚本更新只影响之后的新启动。
+
+export BLOG_ROOT="/home/xxx/router-blog"
+export PD_KIT="$BLOG_ROOT/a3-pd-worker-kit"
+export PD_ROOT="$BLOG_ROOT/agentx-a3/pd-baseline"
+export MODEL_PATH="/home/models/Eco-Tech/DeepSeek-V4.1-Flash-1017-w4a8"
+
+if [ -f "$BLOG_ROOT/a3-second-host-kit/env.sh" ]; then
+  source "$BLOG_ROOT/a3-second-host-kit/env.sh"
+fi
+
+mkdir -p "$PD_ROOT"
+test -f "$MODEL_PATH/config.json"
+python3 -c 'from mooncake.engine import TransferEngine; print("Mooncake import OK")'
+npu-smi info
+
+通过标准：模型目录存在、Mooncake import 成功、两台所需全部设备空闲。
+容器沿用 --network=host、--ipc=host、全部设备映射、已有驱动/CANN 及 patch。
+这个包不负责重新装镜像、编译 Mooncake 或重装 torch/torch-npu。
+新开终端/重新 docker exec 后，需要重新设置这些环境变量。
+
+============================================================
+步骤 2：确认业务网络并配置当前实验所需通信
+执行位置：路由检查可在两台容器；firewall-cmd 必须按下文在宿主机执行
+目的：同时覆盖 HTTP、固定 KV handshake 和各 worker 的实际传输引擎 RPC。
+
+112 容器：
+  ip route get 10.145.22.113
+113 容器：
+  ip route get 10.145.22.112
+
+期望 dev=enp196s0f0，src 分别是 112/113 自己的 IP。
+STALE 是缓存邻居状态，不能仅凭它判为失败或证明当前端到端正常。
+
+以下规则的作用：仅允许另一台指定业务 IP 访问本机 TCP，覆盖会变化的 RPC 端口。
+它们是运行时规则，不写永久配置，不需要 reload；重载/重启防火墙后需重新确认。
+规则会允许该对端访问本机所有 TCP 端口，而非只允许某个 API 端口。
+如果环境要求逐端口放行，需要先汇总两端当前所有实际 TE/HCCL TCP 端口，不能只放 HTTP。
+
+112 宿主机：
+
+sudo firewall-cmd --state
+PD_ZONE=$(sudo firewall-cmd --get-zone-of-interface=enp196s0f0)
+echo "112 interface zone: $PD_ZONE"
+
+确认 firewalld 为 running，且 PD_ZONE 是有效 zone 名，再执行：
+
+sudo firewall-cmd --zone="$PD_ZONE" \
+  --add-rich-rule='rule family="ipv4" source address="10.145.22.113/32" protocol value="tcp" accept'
+
+113 宿主机（当前已观测接口属于 public）：
+
+sudo firewall-cmd --state
+sudo firewall-cmd --get-zone-of-interface=enp196s0f0
+
+确认仍为 running/public，再执行：
+
+sudo firewall-cmd --zone=public \
+  --add-rich-rule='rule family="ipv4" source address="10.145.22.112/32" protocol value="tcp" accept'
+
+如果 firewalld 未运行、命令不存在或接口 zone 为空，不照搬修改；检查实际 nftables/iptables/网络 ACL。
+上述命令不重启模型。运行时放行不证明 RDMA/HCCL 数据面已正常，后面还要用真实请求验证。
+
+============================================================
+步骤 3：启动前检查端口并保存预览
+执行位置：各自角色所在容器；仅在尚未启动本角色时执行端口空闲检查
+目的：在加载权重前排除其他服务占用固定端口，核对 31000 覆盖已生效。
+
+112：
+
+python3 "$PD_KIT/inspect_pd_ports.py" prefill --kv-base-port 31000
+bash "$PD_KIT/start_prefill.sh" \
+  --model "$MODEL_PATH" --max-model-len 1048576 --kv-base-port 31000 \
+  --output-root "$PD_ROOT/prefill-preview" --dry-run
+
+113：
+
+python3 "$PD_KIT/inspect_pd_ports.py" decode
+bash "$PD_KIT/start_decode.sh" \
+  --model "$MODEL_PATH" --max-model-len 1048576 \
+  --output-root "$PD_ROOT/decode-preview" --dry-run
+
+通过标准：待启动角色的固定端口空闲，预览计划正确。
+预览 Role directory 的 plan.json 中，P kv_base_port 应为 31000，D 应为 30100。
+已有本次 worker 正在运行时，它自己占用这些端口是正常的，不再次启动，也不批量 kill。
+不要在端口报错时执行全局 pkill；先识别具体占用者。
+
+============================================================
+步骤 4：启动 Prefill 和 Decode
+执行位置：112 容器启动 P，113 容器启动 D；两边可同时加载，不必互相等待
+目的：分别拉起本角色的所有 DP ranks。
+
+112：
+
+export P_LAUNCH_LOG="$PD_ROOT/prefill-controller-$(date +%Y%m%d-%H%M%S).log"
+nohup bash "$PD_KIT/start_prefill.sh" \
+  --model "$MODEL_PATH" \
+  --max-model-len 1048576 \
+  --kv-base-port 31000 \
+  --output-root "$PD_ROOT/prefill-workers" \
+  > "$P_LAUNCH_LOG" 2>&1 < /dev/null &
+
+tail -f "$P_LAUNCH_LOG"
+
+113：
+
+export D_LAUNCH_LOG="$PD_ROOT/decode-controller-$(date +%Y%m%d-%H%M%S).log"
+nohup bash "$PD_KIT/start_decode.sh" \
+  --model "$MODEL_PATH" \
+  --max-model-len 1048576 \
+  --output-root "$PD_ROOT/decode-workers" \
+  > "$D_LAUNCH_LOG" 2>&1 < /dev/null &
+
+tail -f "$D_LAUNCH_LOG"
+
+Ctrl+C 只退出 tail，后台 launcher/workers 继续运行。
+Workers launched 仅表示本地 ranks 已创建；gRPC ready 也不独立证明模型和跨机 HTTP/KV 正常。
+controller 日志停在 Workers launched 本身正常，具体加载进度在每个 rank 的日志。
+任一本地 rank 退出，launcher 会清理自己创建的本机进程组；不会自动停止另一台。
+
+出现 Role directory 后，112 查看 P 日志：
+  P_RUN=$(cat "$PD_ROOT/prefill-workers/latest-prefill.txt")
+  tail -n 80 "$P_RUN/rank-00.log"
+113 查看 D 日志：
+  D_RUN=$(cat "$PD_ROOT/decode-workers/latest-decode.txt")
+  tail -n 80 "$D_RUN/rank-00.log"
+
+其他 rank 在相同目录的 rank-01.log 等文件中。
+
+============================================================
+步骤 5：验证全部 HTTP 服务
+执行位置：112 容器（Router 和 AgentX 也在此运行）
+目的：证明所有 4P/16D API 从 Router 所在网络命名空间可达。
+
+for port in $(seq 7100 7103); do
+  curl --noproxy '*' -fsS --max-time 5 \
+    "http://10.145.22.112:$port/health" && echo "Prefill $port ready"
+done
+
+for port in $(seq 7100 7115); do
+  curl --noproxy '*' -fsS --max-time 5 \
+    "http://10.145.22.113:$port/health" && echo "Decode $port ready"
+done
+
+通过标准：4 个 Prefill 与 16 个 Decode 全部 ready。
+Connection refused：检查服务是否还在加载、是否监听正确端口、是否退出。
+No route to host：检查路由/邻居和宿主机/链路防火墙；它不一定表示路由表无记录。
+先在 113 比较 127.0.0.1:7100 与 10.145.22.113:7100 的 /health，再比较跨机访问。
+HTTP 健康不证明 KV 传输已成功。
+
+============================================================
+步骤 6：启动官方 v0.1.15 一致性 hash Router
+执行位置：112 容器
+目的：登记全部 P/D API，建立基线的两阶段请求路由。
+
+export NEW_ROUTER="$BLOG_ROOT/router-0-1-15/router"
+
+如果之前已经设置了 CH_ROUTER_BIN，它应指向实际的官方 v0.1.15 二进制。
+否则，启动器会读取 NEW_ROUTER/router-binary.txt；不猜测 Cargo target 路径。
+若当前 ROUTER_BIN 环境变量还指向个人 Router，而 CH_ROUTER_BIN 未设置，请先清除旧变量：
+
+unset ROUTER_BIN
+bash "$PD_KIT/start_pd_baseline_router.sh" --dry-run
+
+如果提示找不到路径记录，手动 export CH_ROUTER_BIN="实际编译出的完整二进制路径"，再预览。
+脚本会兼容 --version 前的 DEBUG 输出，并校验精确版本行 vllm-router 0.1.15。
+
+export BASELINE_RUN_DIR="$PD_ROOT/router-ch-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BASELINE_RUN_DIR"
+
+nohup bash "$PD_KIT/start_pd_baseline_router.sh" \
+  > "$BASELINE_RUN_DIR/router.log" 2>&1 < /dev/null &
+echo $! > "$BASELINE_RUN_DIR/router.pid"
+tail -f "$BASELINE_RUN_DIR/router.log"
+
+通过标准：日志显示 4P/16D 全健康、Router ready，且下面 health 成功：
+
+curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:18490/health
+
+DP-aware mode disabled 是预期结果：已经登记每个独立 rank 的 API，
+Router 的 intra-node-data-parallel-size=1 关闭重复扩展，worker 的 DP4/DP16 保持不变。
+实际 KV 仍使用 MooncakeHybridConnector；Router --kv-connector nixl 只选择响应交接路径。
+如果 Router 已运行，不重复占用 18490；查看现有进程和对应日志。
+
+============================================================
+步骤 7：发一次 Router 功能验证请求
+执行位置：先在 113 容器开新增日志监听，再在 112 容器发请求
+目的：同时验证响应和实际 KV 传输，避免仅凭 HTTP 200/[DONE] 误判。
+
+113：
+
+D_RUN=$(cat "$PD_ROOT/decode-workers/latest-decode.txt")
+tail -n 0 -f "$D_RUN"/rank-*.log \
+  | grep --line-buffered -E 'KV cache transfer for request|Mooncake transfer failed|ERROR|Traceback'
+
+112：
+
+python3 - "$BASELINE_RUN_DIR/probe-request.json" <<'PY'
+import json
+import sys
+
+context = "This is background context for the KV transfer test.\n" * 128
+request = {
+    "model": "dsv41",
+    "messages": [{"role": "user", "content": context + "\nCalculate 2 plus 3. Reply with only the number."}],
+    "max_tokens": 128,
+    "min_tokens": 1,
+    "temperature": 0,
+    "stream": True,
+}
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    json.dump(request, handle)
+PY
+
+curl --noproxy '*' -fsSN --max-time 300 \
+  http://127.0.0.1:18490/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -H 'x-session-id: pd-baseline-probe' \
+  --data-binary "@$BASELINE_RUN_DIR/probe-request.json" \
+  > "$BASELINE_RUN_DIR/probe.sse"
+
+tail -n 12 "$BASELINE_RUN_DIR/probe.sse"
+
+通过标准：响应正常结束、对应请求有 KV transfer 成功记录、相关请求没有传输失败。
+日志可能按多个 PCP/group 输出，需确认整个请求涉及的传输没有失败，不能只看到一条成功就忽略其他失败。
+短请求/128 token 预算可能先输出 reasoning；最终回答正确性另按请求输出判断。
+已观察到相同请求 ret=-1 后仍返回 finish_reason=stop/[DONE]，因此这些字段不是 KV 成功证据。
+若仍报错，不启动正式 AgentX 采数，先执行下面的诊断步骤。
+
+============================================================
+步骤 8：按失败阶段定位
+
+A. 端口占用、启动前退出
+  inspect_pd_ports.py 定位端口和可见 PID；当前 P 已用 31000 绕开 30000。
+  容器 PID=None 可能是宿主机或其他容器的监听者，不表示无人占用。
+
+B. ensure_zmq_recv / _get_remote_metadata 接收重试耗尽
+  优先检查 113->112:31000..31015 的 TCP 握手通道和 P 对应 worker。
+  不把此处 Resource temporarily unavailable 直接解释为主机内存不足。
+
+C. batch_transfer_sync_read 返回 ret=-1
+  说明已经执行到实际引擎读 KV 的调用；ret=-1 不能单独确定是防火墙、HCCL 或其他引擎错误。
+  TE RPC 端口与固定 handshake 端口不同，来自元数据 te_rpc_port；本次已发现 112:16370 不可达。
+  在 113 用下面的只读查询获取当前实际 RPC 地址（不创建 TransferEngine，不分配 NPU buffer）：
+
+python3 - <<'PY'
+import socket
+import msgspec
+import zmq
+
+host, handshake_port = "10.145.22.112", 31015
+ctx = zmq.Context()
+sock = ctx.socket(zmq.REQ)
+sock.setsockopt(zmq.LINGER, 0)
+sock.setsockopt(zmq.SNDTIMEO, 3000)
+sock.setsockopt(zmq.RCVTIMEO, 3000)
+try:
+    sock.connect(f"tcp://{host}:{handshake_port}")
+    sock.send(msgspec.msgpack.encode((b"get_meta_msg", "")))
+    metadata = msgspec.msgpack.decode(sock.recv())
+    rpc_port = int(metadata["te_rpc_port"])
+    print(f"Mooncake RPC address: {host}:{rpc_port}", flush=True)
+    with socket.create_connection((host, rpc_port), timeout=3):
+        print("RPC TCP OK")
+except Exception as error:
+    print(f"FAILED: {type(error).__name__}: {error}")
+finally:
+    sock.close()
+    ctx.term()
+PY
+
+  31015 是本次失败请求选中的 P DP3/PCP3 handshake；换其他请求时应看实际报错端口。
+  不把 16370 当作每个 rank 或每轮启动都固定的配置。
+  握手/RPC TCP 通后仍 ret=-1，检查原始 native 日志，不仅 grep Python ERROR：
+
+D_RUN=$(cat "$PD_ROOT/decode-workers/latest-decode.txt")
+grep -n -B 80 -A 20 -- 'ret=-1' "$D_RUN/rank-11.log" | tail -n 160
+
+  112 同时查看对应 Prefill（本次选择 7103）：
+
+P_RUN=$(cat "$PD_ROOT/prefill-workers/latest-prefill.txt")
+tail -n 120 "$P_RUN/rank-03.log"
+
+  根据原始错误再核对实际 Ascend/HCCL 链路、版本和内存注册；不直接换 Router connector 或升级 Mooncake。
+
+============================================================
+步骤 9：功能通过后，开始正式冷启动采数
+执行位置：两端各自容器停止/重启 workers；112 停止/重启 Router 并运行 AgentX
+目的：清除功能探测留下的进程内 KV 和请求状态，保持不同并发组的起点一致。
+
+验证请求在 AgentX 启动前完成，不直接计入客户端请求统计，但会留下缓存/预热状态。
+正式每组都按以下顺序：
+  1) 停止上一组 AgentX（或等其结束）；停止本组 Router、112 P、113 D。
+  2) 重新执行步骤 4 启动两端 workers；步骤 5 只做 health。
+  3) 用新的 BASELINE_RUN_DIR 执行步骤 6 启动 Router，只做 health。
+  4) 不再发送生成探测，直接启动该组 AgentX。
+功能验证尚未通过时，不进入这一步。
+
+停止方式见步骤 11。控制脚本只停止自己的进程组，另一台需单独停止。
+这里沿用进程重启/请求历史重置的实验口径，不声称系统文件缓存或磁盘编译缓存也被清空。
+
+============================================================
+步骤 10：单组 AgentX 原始命令（示例 C8；3600 秒）
+执行位置：112 容器，完成上一节的正式冷启动之后
+目的：用原来的 AgentX 1.0.14 工作负载采集本组结果。
+
+选择实际已安装的客户端：
+
+if [ -n "${AGENTX_BIN:-}" ] && [ -x "$AGENTX_BIN" ]; then
+  :
+elif [ -x "$BLOG_ROOT/agentx-client/bin/agentx" ]; then
+  export AGENTX_BIN="$BLOG_ROOT/agentx-client/bin/agentx"
+else
+  export AGENTX_BIN="$(command -v agentx)"
+fi
+test -x "$AGENTX_BIN"
+echo "AgentX executable: $AGENTX_BIN"
+
+export CONCURRENCY=8
+export RUN="$PD_ROOT/agentx-c${CONCURRENCY}-$(date +%Y%m%d-%H%M%S)"
+export AIPERF_DATASET_MMAP_CACHE_DIR="${SHARED_MMAP:-$BLOG_ROOT/router/router/agentx-a3/dataset-mmap}"
+mkdir -p "$RUN" "$AIPERF_DATASET_MMAP_CACHE_DIR"
+
+export TMPDIR=$(mktemp -d /tmp/agentx-a3-pd-XXXXXXXX)
+export AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=true
+export TOKENIZERS_PARALLELISM=false
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=2
+
+保留实际 workers 与 Router 来源记录：
+
+P_RUN=$(cat "$PD_ROOT/prefill-workers/latest-prefill.txt")
+printf '%s\n' "$P_RUN" > "$RUN/prefill-role-directory.txt"
+printf '%s\n' "$BASELINE_RUN_DIR" > "$RUN/router-directory.txt"
+cp "$P_RUN/plan.json" "$RUN/prefill-plan.json"
+cp "$BASELINE_RUN_DIR/router-version.txt" "$RUN/router-version.txt"
+cp "$BASELINE_RUN_DIR/router.sha256" "$RUN/router.sha256"
+
+113 的实际 Decode Role directory/plan.json 也要按本组另存或拷回归档；两台文件系统不是自动互通。
+
+nohup bash -c '
+"$AGENTX_BIN" profile \
+  --url http://127.0.0.1:18490 \
+  --endpoint /v1/chat/completions \
+  --model dsv41 \
+  --tokenizer "$MODEL_PATH" \
+  --tokenizer-trust-remote-code \
+  --concurrency "$CONCURRENCY" \
+  --random-seed 42 \
+  --benchmark-duration 3600 \
+  --public-dataset semianalysis_cc_traces_weka_062126 \
+  --max-context-length 150000 \
+  --export-level records \
+  --output-artifact-dir "$RUN/artifacts"
+agentx_status=$?
+printf "%s\n" "$agentx_status" > "$RUN/agentx.exitcode"
+exit "$agentx_status"
+' > "$RUN/agentx.log" 2>&1 < /dev/null &
+echo $! > "$RUN/agentx.pid"
+
+tail -f "$RUN/agentx.log"
+
+通过标准：AgentX 正常结束、agentx.exitcode=0、有 profile_export_aiperf.json，
+同时检查本组 P/D 日志没有 KV transfer 失败；HTTP 错误率 0 本身不足以证明传输正确。
+主要指标文件：$RUN/artifacts/profile_export_aiperf.json。
+
+这里 client max-context-length=150000 沿用原来的对照工作负载筛选，
+worker max-model-len=1048576 是服务容量；两者不是同一个配置。
+如要改变工作负载到 1M，需两种调度使用相同新参数，并把它作为另一套实验记录。
+
+再跑 C32/C64/C128 时，每组先执行步骤 9 的双机冷启动，再修改 CONCURRENCY 并执行本节。
+本包不自动通过 SSH 重启另一台，也不直接复用旧混部 run_consistent_hash.sh/run_matrix.py。
+旧混部矩阵的 plan/export 路径与本节手动单组产物不同，不把它们混为同一个自动矩阵。
+
+============================================================
+步骤 11：停止、归档与实验后网络清理
+执行位置：对应角色的容器；规则移除在宿主机
+
+先核对 PID 命令仍是本次服务，PID 已退出/被复用时不照旧文件发信号。
+Router（112）：
+  ps -p "$(cat "$BASELINE_RUN_DIR/router.pid")" -o pid,args
+  kill -TERM "$(cat "$BASELINE_RUN_DIR/router.pid")"
+
+P（112）：
+  P_RUN=$(cat "$PD_ROOT/prefill-workers/latest-prefill.txt")
+  ps -p "$(cat "$P_RUN/controller.pid")" -o pid,args
+  kill -TERM "$(cat "$P_RUN/controller.pid")"
+
+D（113）：
+  D_RUN=$(cat "$PD_ROOT/decode-workers/latest-decode.txt")
+  ps -p "$(cat "$D_RUN/controller.pid")" -o pid,args
+  kill -TERM "$(cat "$D_RUN/controller.pid")"
+
+等待 controller 日志出现 Owned workers stopped on this node，并用 npu-smi/固定端口检查退出状态，
+再启动下一组；只发出 kill 命令不代表所有本组进程已完成退出。
+AgentX 正常完成时保存 exitcode、原始日志、完整 artifacts；不要把取消/中断结果标成完成。
+
+保留本组两端 Role directory、rank 日志/命令 JSON、plan.json、worker-layout，
+Router 的版本/hash/日志以及 AgentX 全部 artifacts，按实际组别对应归档。
+清理只使用本次 PID 或 launcher 的 owned-group 流程，不使用全局 pkill。
+
+所有实验结束且确认是本次新增规则时，才移除本指南新增的对端 TCP 规则：
+112 宿主机（PD_ZONE 取本机接口实际 zone）：
+  sudo firewall-cmd --zone="$PD_ZONE" \
+    --remove-rich-rule='rule family="ipv4" source address="10.145.22.113/32" protocol value="tcp" accept'
+113 宿主机：
+  sudo firewall-cmd --zone=public \
+    --remove-rich-rule='rule family="ipv4" source address="10.145.22.112/32" protocol value="tcp" accept'
+这只移除对应两条规则，不自动移除之前添加的单端口规则，也不删除原有网络策略。
+
+参考：
+https://docs.vllm.ai/projects/ascend/en/v0.32.0rc/tutorials/models/DeepSeek-V4.1-Flash.html
+https://github.com/vllm-project/router/blob/v0.1.15/src/routers/http/vllm_pd_router.rs
+https://github.com/vllm-project/vllm-ascend/blob/releases/v0.32.0rc/vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake_hybrid_connector.py
+https://firewalld.org/documentation/man-pages/firewall-cmd.html
+https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html
+
+本地验证记录见 validation-v5.json；本地测试不代替真实 A3 KV 传输和性能验证。

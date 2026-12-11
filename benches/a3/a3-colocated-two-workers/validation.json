@@ -1,0 +1,52 @@
+{
+  "date": "2026-12-10",
+  "scope": "Offline only; no A3, SSH, Docker, model, Router or AgentX execution",
+  "linux": {
+    "command": "PYTHONPATH=<isolated-openpyxl-3.1.5> python3 validate_offline.py",
+    "tests": 20,
+    "passed": 20,
+    "skipped": 0,
+    "cli_and_shell_checks": 13,
+    "log": "validation-tests-linux.log"
+  },
+  "windows": {
+    "command": "python validate_offline.py (isolated openpyxl 3.1.5 on PYTHONPATH)",
+    "tests": 20,
+    "passed": 15,
+    "skipped": 5,
+    "skip_reason": "Linux /proc and POSIX signals; all 5 were run on Linux",
+    "cli_checks": 11,
+    "log": "validation-tests-win32.log"
+  },
+  "lint": {
+    "ruff": "0.16.7",
+    "check": "passed",
+    "format_check": "passed",
+    "log": "validation-checks.log"
+  },
+  "covered": [
+    "two TP4/DP4 worker plans",
+    "exactly eight regular DP registry targets",
+    "both-worker successful-request evidence",
+    "real Program and KV hit metric evidence",
+    "stale layout / missing rank rejection",
+    "partial launch failure cleanup",
+    "continue-on-error versus cleanup-failure stop",
+    "PID start-time and boot-id ownership",
+    "foreign port and foreign process preservation",
+    "serial matrix dry run without external calls",
+    "portable nested CSV and XLSX by concurrency"
+  ],
+  "not_run": [
+    "A3 worker model load",
+    "real Router RPC or KV events",
+    "AgentX dataset download",
+    "actual benchmark or performance comparison"
+  ],
+  "original_v6": {
+    "source_files_compared": 50,
+    "all_sources_unchanged": true,
+    "zip_unchanged": true,
+    "zip_sha256": "2c578326b948b0fabfc21086180d29361e954e5c0399a64402e11f171a477282"
+  }
+}

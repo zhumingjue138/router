@@ -1,0 +1,314 @@
+A3 双机 P/D 双 Router 操作步骤（2026-12-09）
+
+0. 拓扑、目录与前置条件
+
+  Prefill: 10.145.22.112 / enp196s0f0，DP4、PCP4、TP1，使用 16 个逻辑设备。
+  Decode:  10.145.22.113 / enp196s0f0，DP16、PCP1、TP1，使用 16 个逻辑设备。
+  两边容器：router-blog-fix2，host network，/home 同路径挂载。
+  模型：/home/models/Eco-Tech/DeepSeek-V4.1-Flash-1017-w4a8，别名 dsv41。
+  两边沿用已经打好 PR68044 backport 并重编译 Rust frontend 的 vLLM 0.32.0。
+  此包只更新 Router 和实验脚本，不重新安装/替换 torch、torch-npu 或 CANN。
+
+  压缩包解压到两台同一 BLOG_ROOT 下，得到：
+    $BLOG_ROOT/a3-pd-two-routers/
+  例如现有 router-blog 目录，不能放到某个 Router 源码仓库内部。
+  旧混部源码 $BLOG_ROOT/router/router 保留；旧官方源码位于：
+    $BLOG_ROOT/router-0-1-15/router
+
+  下方 BLOG_ROOT="$PWD" 均要求先 cd 到你现有 router-blog 的实际目录。
+  宿主机和容器看到的绝对路径必须一致。两台机器的 BLOG_ROOT 也必须一致。
+
+1. 112 宿主机：解压、SSH 和同步脚本包
+
+  cd /你的实际路径/router-blog
+  export BLOG_ROOT="$PWD"
+  unzip a3-pd-two-routers-v6.zip -d "$BLOG_ROOT"
+  export PD_KIT="$BLOG_ROOT/a3-pd-two-routers"
+  export PD_CONTAINER=router-blog-fix2
+  (cd "$PD_KIT" && sha256sum -c SHA256SUMS)
+
+  # 使用现有的 SSH 公钥配置；首次连接按你确认的主机指纹接受。
+  # 如果尚未配置免密，先在 112 宿主机执行 ssh-keygen -t ed25519，
+  # 保留已有密钥，不要覆盖；再执行 ssh-copy-id -p 22 root@10.145.22.113。
+  # 这一步需要你输入 113 的登录凭据。后面的 BatchMode 检查必须成功。
+  ssh -p 22 root@10.145.22.113 true
+  ssh -p 22 -o BatchMode=yes root@10.145.22.113 true
+
+  # 只传脚本，不传模型、旧结果或私钥。
+  scp -P 22 -r "$PD_KIT" "root@10.145.22.113:$BLOG_ROOT/"
+
+  docker exec "$PD_CONTAINER" python3 "$PD_KIT/node_control.py" versions
+  ssh -p 22 root@10.145.22.113 \
+    "docker exec router-blog-fix2 python3 '$PD_KIT/node_control.py' versions"
+
+  # 改过 SSH 端口或 AgentX 安装路径时，编辑 matrix.json。
+  # AgentX 应填实际可执行文件；当前默认 /usr/local/python3.12.16/bin/agentx。
+  # 若客户端装在 venv，例如 $BLOG_ROOT/agentx-client/bin/agentx，就填该路径。
+  # 预检读取该入口的 Python，校验 agentx-harness 1.0.14、transformers 5.19.0。
+  # 可额外设置 client_python；worker_python 默认为容器里的 python3。
+  # mmap_cache 可填之前已下载 trace 的缓存目录，避免首次重新准备数据。
+  cat "$PD_KIT/matrix.json"
+
+  # 两台已打 patch 的 frontend 若依赖显式路径，可在配置加入：
+  # "worker_environment": {
+  #   "VLLM_RUST_FRONTEND_PATH": "/vllm-workspace/vllm/vllm/vllm-rs"
+  # }
+
+2. 两台宿主机：保证 HTTP、握手与动态 Mooncake RPC 都能跨机访问
+
+  默认业务端口：
+    P HTTP 7100-7103；gRPC 17100-17103；握手 31000-31015。
+    D HTTP 7100-7115；gRPC 17100-17115；握手 30100-30115。
+    P events 23500-23503 / replay 23600-23603。
+    D events 24500-24515 / replay 24600-24615。
+    各自主机 DP RPC 12321；Router 仅 112 loopback 18490 / metrics 28510。
+    Mooncake TransferEngine 另有动态 TCP RPC 地址，例如此前 112:16370。
+
+  你之前 health=200 但传输 ret=-1，已经发现 113 -> 112:16370 不通。
+  只开放 HTTP/握手端口还不足以证明 Mooncake 可用。
+  若继续采用前面排障时的“只允许另一台业务 IP 的 TCP”运行时规则：
+
+  # 112 宿主机执行（非容器）
+  PD_ZONE=$(sudo firewall-cmd --get-zone-of-interface=enp196s0f0)
+  sudo firewall-cmd --zone="$PD_ZONE" \
+    --add-rich-rule='rule family="ipv4" source address="10.145.22.113/32" protocol value="tcp" accept'
+
+  # 113 宿主机执行（非容器）
+  PD_ZONE=$(sudo firewall-cmd --get-zone-of-interface=enp196s0f0)
+  sudo firewall-cmd --zone="$PD_ZONE" \
+    --add-rich-rule='rule family="ipv4" source address="10.145.22.112/32" protocol value="tcp" accept'
+
+  这些规则接受指定对端 IP 的所有 TCP 端口，不是只开放上列固定范围。
+  不要 disable firewalld，不要 --reload，不需要改为 permanent 才能先验证。
+  如果规则已经存在，保留即可；公司网络若有额外 ACL，仍需按实际处理。
+
+3. 112 容器：编译今天的个人 Router 和官方基线
+
+  # 在宿主机进入 112 容器，先 cd 到同一个 router-blog 实际目录。
+  docker exec -it router-blog-fix2 bash
+  cd /你的实际路径/router-blog
+  export BLOG_ROOT="$PWD"
+  export PD_KIT="$BLOG_ROOT/a3-pd-two-routers"
+  export CARGO_BUILD_JOBS=16
+  source "$HOME/.cargo/env"
+  rustc --version
+  cargo --version
+
+  # 个人分支：新目录、固定今天的提交，不覆盖旧混部 d6d2811 二进制。
+  # 路径默认 $BLOG_ROOT/router-pd-refactor-52b3662/router。
+  python3 -u "$PD_KIT/build_routers.py" both --blog-root "$BLOG_ROOT"
+
+  # 官方：复用已克隆的 $BLOG_ROOT/router-0-1-15/router，必须是干净的原 tag。
+  python3 -u "$PD_KIT/build_routers.py" consistent_hash --blog-root "$BLOG_ROOT"
+
+  # 编译命令是 cargo build --release --locked --bin vllm-router
+  #                  --message-format=json-render-diagnostics
+  # 从 Cargo JSON 获取实际产物位置，兼容 CARGO_TARGET_DIR，不猜 target/release。
+  # 两个不可变快照放在 router-pd-bins/；每个都有 .json 构建凭据。
+  cat "$BLOG_ROOT/router-pd-bins/both-binary.txt"
+  cat "$BLOG_ROOT/router-pd-bins/consistent_hash-binary.txt"
+
+  BOTH_BIN=$(cat "$BLOG_ROOT/router-pd-bins/both-binary.txt")
+  CH_BIN=$(cat "$BLOG_ROOT/router-pd-bins/consistent_hash-binary.txt")
+  "$BOTH_BIN" --version
+  "$CH_BIN" --version
+  cat "$BOTH_BIN.json"
+  cat "$CH_BIN.json"
+
+  # 版本号 0.1.17 无法区分个人分支的新旧提交，必须看 source_commit/SHA256。
+  # 如旧官方目录有改动，脚本会停止。可指定新目录，保留原文件：
+  # python3 "$PD_KIT/build_routers.py" consistent_hash --blog-root "$BLOG_ROOT" \
+  #   --source-dir "$BLOG_ROOT/router-pd-v015-clean/router"
+  # 不要 git reset --hard，不要覆盖旧二进制。无需在 Decode 机器构建 Router。
+  exit
+
+4. 112 宿主机：先检查计划，再做真实传输探测
+
+  cd /你的实际路径/router-blog
+  export BLOG_ROOT="$PWD"
+  export PD_KIT="$BLOG_ROOT/a3-pd-two-routers"
+
+  # 先停止此前手动启动的 worker 控制器和旧 Router，等它们退出。
+  # 按你原 nohup 的 PID 停止 pd_workers.py 控制器，让它清理自己的 rank。
+  # 不要仅 kill 一个 rank；不要对仍在跑的正式矩阵再启动第二个矩阵。
+  # 新脚本遇到端口占用会报错，保留原服务，不会替你 pkill 整个容器。
+
+  python3 "$PD_KIT/run_pd_matrix.py" --dry-run
+  MATRIX=$(cat "$BLOG_ROOT/agentx-a3/pd-two-routers/latest-matrix.txt")
+  cat "$MATRIX/plan.json"
+
+  # 第一次：两个场景各探测一组，验证回答正确且 D 日志出现同一请求的
+  # “KV cache transfer for request ... took ...”。探测后自动停两边 worker。
+  export PROBE_LOG="$BLOG_ROOT/pd-probe-$(date +%Y%m%d-%H%M%S).log"
+  nohup python3 -u "$PD_KIT/run_pd_matrix.py" \
+    --arms both consistent_hash --concurrencies 8 --probe-only \
+    > "$PROBE_LOG" 2>&1 < /dev/null &
+  echo $! > "$PROBE_LOG.pid"
+  tail -f "$PROBE_LOG"
+
+  # 应看到两组 probe_passed。只有 startup_checked 还没有发真实传输请求。
+  # both 还要求 Router 指标出现 Program prefill_locality / verified_work，
+  # 避免 KV 源未绑定时仅凭回退策略完成请求就当成 Program+KV 已生效。
+  # 若希望先只看进程能否起来，将 --probe-only 改为 --startup-check-only。
+  # SSE [DONE]、health=200 都不足以证明 KV 传输成功。
+  # 对此前 ret=-1，不要在没有成功传输记录时开始正式测量。
+
+5. 112 宿主机：正式后台跑两种 Router × 四个并发
+
+  export MATRIX_LOG="$BLOG_ROOT/pd-matrix-$(date +%Y%m%d-%H%M%S).log"
+  nohup python3 -u "$PD_KIT/run_pd_matrix.py" \
+    --arms both consistent_hash --concurrencies 8 32 64 128 \
+    --duration 3600 --continue-on-error \
+    > "$MATRIX_LOG" 2>&1 < /dev/null &
+  echo $! > "$MATRIX_LOG.pid"
+  tail -f "$MATRIX_LOG"
+
+  默认执行顺序：
+    both c8 -> c32 -> c64 -> c128 -> consistent_hash c8 -> c32 -> c64 -> c128。
+  每组：P/D 同时启动并等待全部就绪 -> 收集本组 P 布局、D 容量 ->
+    启动对应 Router -> AgentX -> 记录指标 -> 清理本组进程 -> 间隔 30 秒。
+  正式组不发送额外推理探针，避免探针预热被测 prefix cache。
+  冷启动涵盖 worker KV、Router L0/L1/队列和客户端实例；不会清 OS 文件
+  缓存、编译缓存或已经下载的 trace mmap 缓存。
+
+  失败处理：
+    --continue-on-error：保存 failed 状态、日志，清理成功后进入下一组；
+    最后只要有失败，控制器退出码仍为 1。
+    不加该参数：首个失败后停止矩阵。
+    两边进程无法确认清理完成时，无论是否加该参数都会停止。
+    preflight 的 SSH/版本/目录错误发生在矩阵启动前，直接停止。
+    定期检查 worker/Router 存活及 KV 传输错误；错误不会被 HTTP 成功掩盖。
+
+  超时默认：
+    worker 启动 36000 秒；Router 600 秒；探针 600 秒；
+    每组 AgentX 总时间 10800 秒（含准备、warmup、3600 秒测量及 drain）。
+    可用 --worker-ready-timeout / --router-ready-timeout / --client-timeout 修改。
+    总客户端超时必须大于 --duration。整个矩阵没有额外固定总时限。
+    SSH 断连或 cleanup 不可达时可能留下远端进程：会明确报错并停止，
+    恢复连通后按下面 node_control.py stop 清理，不会继续启动下一组。
+
+  单独跑一边（同样每并发两台 worker 都重启）：
+    nohup bash "$PD_KIT/run_both.sh" --continue-on-error \
+      > "$BLOG_ROOT/pd-both.log" 2>&1 < /dev/null &
+    nohup bash "$PD_KIT/run_consistent_hash.sh" --continue-on-error \
+      > "$BLOG_ROOT/pd-ch.log" 2>&1 < /dev/null &
+  以上两个独立命令二选一运行，等一个结束再运行另一个，不能同时执行。
+
+6. 查配置、日志和导出
+
+  MATRIX=$(cat "$BLOG_ROOT/agentx-a3/pd-two-routers/latest-matrix.txt")
+  RUN="$MATRIX/both/01-both-c8"
+  cat "$RUN/status.json"
+  cat "$RUN/configuration.json"
+  cat "$RUN/client-command.json"
+  cat "$MATRIX/both/versions.json"
+  tail -n 100 "$RUN/router.log"
+  tail -n 100 "$RUN/agentx.log"
+
+  对应基线：$MATRIX/consistent_hash/01-consistent_hash-c8。
+  P 实际 worker CLI：$RUN/prefill-workers/prefill-*/rank-XX-command.json。
+  D 实际 worker CLI：$RUN/decode-snapshot/rank-XX-command.json。
+  D 完整日志原件仍在 113 的同路径；每组结束会复制 decode-raw.tar.gz 到 112。
+  prefill-raw.tar.gz / decode-raw.tar.gz 包含完整 rank 日志和实际运行元数据。
+  tar -tzf "$RUN/decode-raw.tar.gz"
+  # 不解压即可看指定 rank：tar -xOzf "$RUN/decode-raw.tar.gz" ./rank-11.log
+  Router / 20 个 rank 的 Prometheus 与 /get_loads 快照位于 $RUN/metrics/。
+  artifacts/profile_export_aiperf.json 保持 AgentX 原始 schema 和单位。
+
+  # CSV 不需要额外依赖；一列一个场景/并发。
+  # 使用本包 exporter，它支持新的 arm/实验 两级目录与各组独立版本。
+  python3 "$PD_KIT/export_agentx_matrix.py" "$MATRIX" \
+    --output "$MATRIX/metrics_by_scenario.csv"
+
+  # XLSX 需要执行该命令的 Python 环境已安装 openpyxl。
+  # 可用已有隔离客户端环境安装 openpyxl，避免改动 worker 的依赖。
+  python3 "$PD_KIT/export_agentx_matrix.py" "$MATRIX" \
+    --output "$MATRIX/metrics_by_concurrency.xlsx"
+  # 每个并发一个 sheet，两种场景分列；包含各自 Router 版本、SHA256、source_commit。
+  # failed / 未运行的组会标记缺失，不会伪造为 0。--require-complete 可严格检查。
+
+7. 停止矩阵及断连后的定点清理
+
+  # 112 宿主机，正常 TERM 会执行 finally，清理 P/D/Router/AgentX。
+  MATRIX=$(cat "$BLOG_ROOT/agentx-a3/pd-two-routers/latest-matrix.txt")
+  ps -fp "$(cat "$MATRIX/controller.pid")"
+  kill -TERM "$(cat "$MATRIX/controller.pid")"
+
+  # 不要 kill -9 控制器，否则没有机会做跨机清理。
+  # 若控制器已崩溃/SSH 曾断开，恢复连接后针对当时 RUN 手动清理。
+  RUN="$MATRIX/both/01-both-c8"
+  for job in client-job probe-job router-job prefill-job; do
+    docker exec router-blog-fix2 python3 "$PD_KIT/node_control.py" stop \
+      --job-dir "$RUN/$job"
+  done
+  ssh root@10.145.22.113 \
+    "docker exec router-blog-fix2 python3 '$PD_KIT/node_control.py' stop --job-dir '$RUN/decode-job'"
+
+  stop 核对 Linux boot_id、PID 和 start-time，只处理该 job 观察到的进程。
+  PID 文件过期不会直接 kill 新进程。实验结束可按需要删除上面的临时防火墙
+  规则：将 --add-rich-rule 换成 --remove-rich-rule，规则正文保持一致。
+
+8. 可选：保持原来手动起 worker、后台起 Router 的方式
+
+  # 112 容器（只在没有自动矩阵运行时）：
+  export PD_ROOT="$BLOG_ROOT/agentx-a3/pd-manual"
+  mkdir -p "$PD_ROOT"
+  nohup bash "$PD_KIT/workers/start_prefill.sh" --kv-base-port 31000 \
+    --output-root "$PD_ROOT/prefill-workers" > "$PD_ROOT/prefill-controller.log" 2>&1 < /dev/null &
+
+  # 113 容器：
+  export PD_ROOT="$BLOG_ROOT/agentx-a3/pd-manual"
+  mkdir -p "$PD_ROOT"
+  nohup bash "$PD_KIT/workers/start_decode.sh" --kv-base-port 30100 \
+    --output-root "$PD_ROOT/decode-workers" > "$PD_ROOT/decode-controller.log" 2>&1 < /dev/null &
+
+  # 在 112 宿主机，D 全部健康后复制它的容量/参数快照：
+  python3 "$PD_KIT/copy_decode_snapshot.py" \
+    --decode-output-root "$BLOG_ROOT/agentx-a3/pd-manual/decode-workers" \
+    --output "$BLOG_ROOT/agentx-a3/pd-manual/decode-snapshot"
+
+  # 回到 112 容器：both Router。
+  P_RUN=$(cat "$PD_ROOT/prefill-workers/latest-prefill.txt")
+  mkdir -p "$PD_ROOT/router-both"
+  nohup python3 -u "$PD_KIT/start_router.py" both \
+    --run-dir "$PD_ROOT/router-both" --prefill-run "$P_RUN" \
+    --decode-snapshot "$PD_ROOT/decode-snapshot" \
+    > "$PD_ROOT/router-both/router.log" 2>&1 < /dev/null &
+  echo $! > "$PD_ROOT/router-both/router.pid"
+
+  # 如改跑基线，先停上一个 Router，再用下面命令。
+  mkdir -p "$PD_ROOT/router-ch"
+  nohup python3 -u "$PD_KIT/start_router.py" consistent_hash \
+    --run-dir "$PD_ROOT/router-ch" \
+    > "$PD_ROOT/router-ch/router.log" 2>&1 < /dev/null &
+  echo $! > "$PD_ROOT/router-ch/router.pid"
+
+  # 两个手动 Router 不能同时占用 18490。更改场景/并发做正式比较时，
+  # 两台 worker 也需重启；建议正式实验使用第 5 步自动矩阵。
+  # configuration.json.argv 是可直接复核的原始 Router CLI。
+
+9. 核心配置与验证边界
+
+  P：max-model-len 1048576，batch 8192，maxseq16，显存 0.9，enforce-eager，
+     prefix cache ON、SWA bounded replay ON、fused_mc2=2。
+  D：max-model-len 1048576，batch512，maxseq72，显存0.95，async，
+     prefix cache OFF、SWA bounded replay OFF、FULL_DECODE_ONLY、NPUGraph ex。
+  两边 TP1、EP、DSpark5、block128、Engram CPU offload、dp_shared_memory，
+     --enable-prefill-progress；allocator 带 pinned_reserve_segment_size_mb:256。
+  AgentX：1.0.14、transformers5.19.0、seed42、trace原名、每组3600秒，
+     max-context-length150000，保留之前输入过滤范围；它与 worker 1M 上限不同。
+  both：Program admission + progress TTL + P KV-aware + Router L0/L1。
+     --intra-node-data-parallel-size 16 是 native gRPC rank 校验的上限，
+     每个端点均用 @rank 显式绑定：P@0..3、D@0..15，所以仍只注册4P+16D。
+     它不改变 worker 的 P DP4 / D DP16；不要去掉各 URL 的 @rank。
+     generic Nixl pull 原样透传 worker 的真实 PCP/TP/DP 交接参数。
+     KV layout 按 gRPC base URL 声明真实全局 rank；事件发布地址、rank、
+     boot topic 由 worker 的 Control.GetKvEventSources 实时发现。
+     kv-event-expectations.json 记录期望值；不手填一条事件源冒充 rank0。
+     D cache关闭；warm_remote/automatic_ttl/local_append/bypass未启用。
+     今天新增的 WSPT pooled queue 显式 0，未引入未校准的新调参。
+  CH：官方0.1.15，prefill/decode均consistent_hash，HTTP，无Program/L0/L1。
+
+  源码版本和CLI已核对；本包离线测试结果见 validation.json。
+  真实 A3 的二进制编译、NPU模型执行和跨机KV传输在当前环境未运行。
+  本包会帮助检查实际结果，不把未验证的传输路径记为成功。

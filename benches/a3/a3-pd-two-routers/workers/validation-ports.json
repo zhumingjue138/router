@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-09",
+  "change": "Report all conflicting TCP ports before launching any worker; add read-only owner inspection utility. Existing topology and port defaults unchanged.",
+  "checks": [
+    {
+      "command": "python3 -m unittest -v test_pd_workers",
+      "result": "7 passed",
+      "log": "validation-port-tests.log"
+    },
+    {
+      "command": "python3 -m py_compile pd_workers.py inspect_pd_ports.py",
+      "result": "passed"
+    }
+  ],
+  "environment": "Local WSL Ubuntu; real temporary TCP listeners for regression; no A3 access",
+  "not_run": [
+    "Actual occupied A3 port ownership inspection",
+    "A3 model launch",
+    "Cross-node KV transfer",
+    "Router P/D compatibility"
+  ]
+}

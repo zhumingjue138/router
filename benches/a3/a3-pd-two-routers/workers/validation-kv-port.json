@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-09",
+  "change": "Add optional --kv-base-port to Python launcher and port inspector; preserve default ports. P-only override 31000 uses 31000..31015 and is stored in plan.json.",
+  "checks": [
+    {
+      "command": "python3 -m unittest -v test_pd_workers",
+      "result": "9 passed",
+      "log": "validation-kv-port-tests.log"
+    },
+    {
+      "command": "python3 -m py_compile pd_workers.py inspect_pd_ports.py",
+      "result": "passed"
+    }
+  ],
+  "environment": "Local WSL Ubuntu, no A3 access",
+  "not_run": [
+    "A3 host occupied-port owner identification",
+    "Actual availability of 31000..31015 on A3",
+    "A3 model startup and cross-node KV transfer",
+    "Router P/D runtime integration"
+  ]
+}

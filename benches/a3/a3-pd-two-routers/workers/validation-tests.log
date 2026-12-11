@@ -1,0 +1,13 @@
+test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ (test_pd_workers.ConfigurationTests.test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ) ... ok
+test_dry_run_generates_four_prefill_and_sixteen_decode_commands (test_pd_workers.ConfigurationTests.test_dry_run_generates_four_prefill_and_sixteen_decode_commands) ... Role directory: /tmp/tmpf34t1_5p/prefill-20261208-175235-694739; 4 engines; TP1/PCP4
+Role directory: /tmp/tmpf34t1_5p/decode-20261208-175235-ffc3ce; 16 engines; TP1/PCP1
+ok
+test_each_role_uses_exactly_sixteen_nonoverlapping_devices (test_pd_workers.ConfigurationTests.test_each_role_uses_exactly_sixteen_nonoverlapping_devices) ... ok
+test_stop_cleans_owned_group_and_leaves_unrelated_process_alive (test_pd_workers.ConfigurationTests.test_stop_cleans_owned_group_and_leaves_unrelated_process_alive) ... ok
+test_no_handoff_stops_before_requesting_decode (test_pd_workers.HandoffTests.test_no_handoff_stops_before_requesting_decode) ... ok
+test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields (test_pd_workers.HandoffTests.test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.130s
+
+OK

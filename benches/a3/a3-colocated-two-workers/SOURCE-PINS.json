@@ -1,0 +1,41 @@
+{
+  "created": "2026-12-10",
+  "topology": "two_colocated_workers",
+  "worker_dp": 4,
+  "worker_tp": 4,
+  "worker_count": 2,
+  "router_dp_targets": 8,
+  "cross_node_kv_transfer": false,
+  "worker": {
+    "vllm": "0.32.0 with the user's installed backport and Rust frontend",
+    "model": "/home/models/Eco-Tech/DeepSeek-V4.1-Flash-1017-w4a8",
+    "provenance": "Record actual editable commits, tracked changes, package versions and native binary SHA256 on both containers in versions.json. This kit does not replace the vLLM/Ascend installation."
+  },
+  "both": {
+    "repository": "https://github.com/LiangTengwen/router",
+    "commit": "52b3662db41b68275e174bc66e7291fe8da76e28",
+    "version": "0.1.17",
+    "regular_pool_flags": "https://github.com/LiangTengwen/router/blob/52b3662db41b68275e174bc66e7291fe8da76e28/src/main.rs",
+    "dp_expansion": "https://github.com/LiangTengwen/router/blob/52b3662db41b68275e174bc66e7291fe8da76e28/src/routers/http/dp_utils.rs",
+    "registry": "https://github.com/LiangTengwen/router/blob/52b3662db41b68275e174bc66e7291fe8da76e28/src/server.rs",
+    "placement_evidence": "https://github.com/LiangTengwen/router/blob/52b3662db41b68275e174bc66e7291fe8da76e28/src/policies/kv_aware.rs",
+    "metrics": "https://github.com/LiangTengwen/router/blob/52b3662db41b68275e174bc66e7291fe8da76e28/src/metrics.rs"
+  },
+  "consistent_hash": {
+    "repository": "https://github.com/vllm-project/router",
+    "tag": "v0.1.15",
+    "commit": "1fbcde7443d75b36befb61bc081f64c2a1f13a4b",
+    "version": "0.1.15",
+    "worker_scheme": "http",
+    "model_inventory_compatibility": "Query /v1/models on each worker instead of Router's DP URL proxy. Validate Router /workers and real chat responses."
+  },
+  "client": {
+    "agentx-harness": "1.0.14",
+    "transformers": "5.19.0",
+    "dataset": "semianalysis_cc_traces_weka_062126",
+    "concurrencies": [8, 32, 64, 128],
+    "random_seed": 42,
+    "profiling_seconds_per_group": 3600
+  },
+  "validation_scope": "Offline command generation, evidence parsing, artifact export and Linux process supervision. No A3 execution or performance claim."
+}

@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-11",
+  "scope": "Standalone scripts and deployment documentation only",
+  "source_packages_unchanged": true,
+  "lint": {
+    "command": "python -m ruff check validate_kits.py",
+    "passed": true
+  },
+  "linux_validation": "summary-linux.json",
+  "actual_A3_validation": "Not run by this publication task. Colocated firewall correction needs real probe acceptance; P/D needs successful KV transfer evidence.",
+  "unsupported_platform": "Combined validation requires Linux/WSL; P/D worker POSIX tests are not a Windows validation target."
+}

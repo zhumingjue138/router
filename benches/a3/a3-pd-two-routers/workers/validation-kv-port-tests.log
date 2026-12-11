@@ -1,0 +1,16 @@
+test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ (test_pd_workers.ConfigurationTests.test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ) ... ok
+test_custom_kv_base_is_used_by_precheck_and_every_rank_without_changing_decode (test_pd_workers.ConfigurationTests.test_custom_kv_base_is_used_by_precheck_and_every_rank_without_changing_decode) ... ok
+test_custom_kv_range_must_fit_tcp_ports_and_not_overlap_other_role_ports (test_pd_workers.ConfigurationTests.test_custom_kv_range_must_fit_tcp_ports_and_not_overlap_other_role_ports) ... ok
+test_dry_run_generates_four_prefill_and_sixteen_decode_commands (test_pd_workers.ConfigurationTests.test_dry_run_generates_four_prefill_and_sixteen_decode_commands) ... Role directory: /tmp/tmpgu9_8owh/prefill-20261209-115334-179d2f; 4 engines; TP1/PCP4
+Role directory: /tmp/tmpgu9_8owh/decode-20261209-115334-6a78a3; 16 engines; TP1/PCP1
+ok
+test_each_role_uses_exactly_sixteen_nonoverlapping_devices (test_pd_workers.ConfigurationTests.test_each_role_uses_exactly_sixteen_nonoverlapping_devices) ... ok
+test_port_check_reports_all_conflicts_and_preserves_their_owners (test_pd_workers.ConfigurationTests.test_port_check_reports_all_conflicts_and_preserves_their_owners) ... ok
+test_stop_cleans_owned_group_and_leaves_unrelated_process_alive (test_pd_workers.ConfigurationTests.test_stop_cleans_owned_group_and_leaves_unrelated_process_alive) ... ok
+test_no_handoff_stops_before_requesting_decode (test_pd_workers.HandoffTests.test_no_handoff_stops_before_requesting_decode) ... ok
+test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields (test_pd_workers.HandoffTests.test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.171s
+
+OK

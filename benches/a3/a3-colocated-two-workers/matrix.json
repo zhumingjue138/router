@@ -1,0 +1,12 @@
+{
+  "workers": [
+    {"name": "worker112", "ip": "10.145.22.112", "container": "router-blog-fix2", "ssh": null, "interface": "enp196s0f0", "http_port": 8900, "grpc_port": 18590, "event_base": 23500, "replay_base": 23510, "devices": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]},
+    {"name": "worker113", "ip": "10.145.22.113", "container": "router-blog-fix2", "ssh": "root@10.145.22.113", "ssh_port": 22, "interface": "enp196s0f0", "http_port": 8900, "grpc_port": 18590, "event_base": 23500, "replay_base": 23510, "devices": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]}
+  ],
+  "model": "/home/models/Eco-Tech/DeepSeek-V4.1-Flash-1017-w4a8",
+  "worker_python": "python3",
+  "agentx_bin": "/usr/local/python3.12.16/bin/agentx",
+  "worker_environment": {},
+  "expected_agentx": "1.0.14",
+  "expected_transformers": "5.19.0"
+}

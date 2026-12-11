@@ -1,0 +1,67 @@
+$ (cd a3-colocated-two-workers && python3 -m unittest -v test_mixed)
+test_bad_topology_is_rejected_before_loading_models (test_mixed.ConfigurationTests.test_bad_topology_is_rejected_before_loading_models) ... ok
+test_baseline_has_two_http_bases_and_no_personal_or_pd_options (test_mixed.ConfigurationTests.test_baseline_has_two_http_bases_and_no_personal_or_pd_options) ... ok
+test_both_namespaces_local_ranks_and_events_by_worker (test_mixed.ConfigurationTests.test_both_namespaces_local_ranks_and_events_by_worker) ... ok
+test_dry_run_has_eight_distinct_cold_worker_plans_without_processes (test_mixed.ConfigurationTests.test_dry_run_has_eight_distinct_cold_worker_plans_without_processes) ... ok
+test_excel_uses_one_sheet_per_concurrency_and_two_scenario_columns (test_mixed.ConfigurationTests.test_excel_uses_one_sheet_per_concurrency_and_two_scenario_columns) ... ok
+test_export_portable_nested_matrix_preserves_eight_columns_and_metadata (test_mixed.ConfigurationTests.test_export_portable_nested_matrix_preserves_eight_columns_and_metadata) ... ok
+test_inherited_proxy_and_roce_forcing_do_not_leak_into_mixed_workers (test_mixed.ConfigurationTests.test_inherited_proxy_and_roce_forcing_do_not_leak_into_mixed_workers) ... ok
+test_metric_acceptance_requires_actual_program_transition_and_placement_hit (test_mixed.ConfigurationTests.test_metric_acceptance_requires_actual_program_transition_and_placement_hit) ... ok
+test_one_worker_traffic_and_fake_both_metrics_never_pass (test_mixed.ConfigurationTests.test_one_worker_traffic_and_fake_both_metrics_never_pass) ... ok
+test_registry_refuses_four_targets_duplicate_ranks_and_unhealthy_worker (test_mixed.ConfigurationTests.test_registry_refuses_four_targets_duplicate_ranks_and_unhealthy_worker) ... ok
+test_remote_shell_preserves_arguments_without_disabling_host_key_checks (test_mixed.ConfigurationTests.test_remote_shell_preserves_arguments_without_disabling_host_key_checks) ... ok
+test_sse_done_alone_or_truncated_reasoning_is_not_a_success (test_mixed.ConfigurationTests.test_sse_done_alone_or_truncated_reasoning_is_not_a_success) ... ok
+test_stale_wrong_rank_or_missing_capacity_never_builds_both (test_mixed.ConfigurationTests.test_stale_wrong_rank_or_missing_capacity_never_builds_both) ... ok
+test_worker_launch_failure_cleans_both_owned_jobs (test_mixed.ConfigurationTests.test_worker_launch_failure_cleans_both_owned_jobs) ... ok
+test_worker_model_configuration_matches_the_single_worker_mixed_lane (test_mixed.ConfigurationTests.test_worker_model_configuration_matches_the_single_worker_mixed_lane) ... ok
+test_busy_port_is_not_stopped (test_mixed.LinuxOwnershipTests.test_busy_port_is_not_stopped) ... ok
+test_continue_on_error_starts_next_group_but_cleanup_failure_halts (test_mixed.LinuxOwnershipTests.test_continue_on_error_starts_next_group_but_cleanup_failure_halts) ... ok
+test_resource_lock_refuses_second_worker_without_stopping_first (test_mixed.LinuxOwnershipTests.test_resource_lock_refuses_second_worker_without_stopping_first) ... ok
+test_stale_pid_identity_does_not_match (test_mixed.LinuxOwnershipTests.test_stale_pid_identity_does_not_match) ... ok
+test_supervisor_stops_descendants_but_leaves_foreign_process_running (test_mixed.LinuxOwnershipTests.test_supervisor_stops_descendants_but_leaves_foreign_process_running) ... ok
+
+----------------------------------------------------------------------
+Ran 20 tests in 9.362s
+
+OK
+
+$ (cd a3-pd-two-routers && python3 -m unittest -v test_pd_matrix)
+test_baseline_stays_http_and_does_not_inherit_personal_features (test_pd_matrix.ConfigTests.test_baseline_stays_http_and_does_not_inherit_personal_features) ... ok
+test_both_acceptance_requires_observed_verified_kv_work (test_pd_matrix.ConfigTests.test_both_acceptance_requires_observed_verified_kv_work) ... ok
+test_both_pins_each_global_dp_rank_to_its_real_publisher (test_pd_matrix.ConfigTests.test_both_pins_each_global_dp_rank_to_its_real_publisher) ... ok
+test_dry_run_writes_eight_runs_without_subprocesses (test_pd_matrix.ConfigTests.test_dry_run_writes_eight_runs_without_subprocesses) ... ok
+test_export_preserves_each_arms_distinct_binary_and_commit (test_pd_matrix.ConfigTests.test_export_preserves_each_arms_distinct_binary_and_commit) ... ok
+test_inspector_rejects_silent_transfer_failure_even_with_success_logs (test_pd_matrix.ConfigTests.test_inspector_rejects_silent_transfer_failure_even_with_success_logs) ... ok
+test_missing_rank_capacity_or_wrong_plan_refuses_both (test_pd_matrix.ConfigTests.test_missing_rank_capacity_or_wrong_plan_refuses_both) ... ok
+test_router_receipt_rejects_stale_same_version_personal_binary (test_pd_matrix.ConfigTests.test_router_receipt_rejects_stale_same_version_personal_binary) ... ok
+test_ssh_preserves_spaces_and_shell_metacharacters_in_paths (test_pd_matrix.ConfigTests.test_ssh_preserves_spaces_and_shell_metacharacters_in_paths) ... ok
+test_worker_start_failure_stops_both_jobs_and_preserves_failed_status (test_pd_matrix.ConfigTests.test_worker_start_failure_stops_both_jobs_and_preserves_failed_status) ... ok
+test_readiness_rejects_listener_owned_by_another_service (test_pd_matrix.ProcessTests.test_readiness_rejects_listener_owned_by_another_service) ... ok
+test_stale_pid_identity_is_never_signalled (test_pd_matrix.ProcessTests.test_stale_pid_identity_is_never_signalled) ... ok
+test_stop_cleans_descendant_new_session_and_keeps_unrelated_process (test_pd_matrix.ProcessTests.test_stop_cleans_descendant_new_session_and_keeps_unrelated_process) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 3.034s
+
+OK
+
+$ (cd a3-pd-two-routers/workers && python3 -m unittest -v test_pd_workers test_start_pd_baseline_router)
+test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ (test_pd_workers.ConfigurationTests.test_connector_layout_is_identical_but_roles_and_scheduler_settings_differ) ... ok
+test_custom_kv_base_is_used_by_precheck_and_every_rank_without_changing_decode (test_pd_workers.ConfigurationTests.test_custom_kv_base_is_used_by_precheck_and_every_rank_without_changing_decode) ... ok
+test_custom_kv_range_must_fit_tcp_ports_and_not_overlap_other_role_ports (test_pd_workers.ConfigurationTests.test_custom_kv_range_must_fit_tcp_ports_and_not_overlap_other_role_ports) ... ok
+test_dry_run_generates_four_prefill_and_sixteen_decode_commands (test_pd_workers.ConfigurationTests.test_dry_run_generates_four_prefill_and_sixteen_decode_commands) ... Role directory: /tmp/tmpi4tzf1zo/prefill-20261211-115724-85f3d1; 4 engines; TP1/PCP4
+Role directory: /tmp/tmpi4tzf1zo/decode-20261211-115724-ee46b0; 16 engines; TP1/PCP1
+ok
+test_each_role_uses_exactly_sixteen_nonoverlapping_devices (test_pd_workers.ConfigurationTests.test_each_role_uses_exactly_sixteen_nonoverlapping_devices) ... ok
+test_port_check_reports_all_conflicts_and_preserves_their_owners (test_pd_workers.ConfigurationTests.test_port_check_reports_all_conflicts_and_preserves_their_owners) ... ok
+test_stop_cleans_owned_group_and_leaves_unrelated_process_alive (test_pd_workers.ConfigurationTests.test_stop_cleans_owned_group_and_leaves_unrelated_process_alive) ... ok
+test_no_handoff_stops_before_requesting_decode (test_pd_workers.HandoffTests.test_no_handoff_stops_before_requesting_decode) ... ok
+test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields (test_pd_workers.HandoffTests.test_real_hybrid_shape_is_reported_without_inventing_v2_lease_fields) ... ok
+test_debug_output_before_exact_baseline_version_is_accepted (test_start_pd_baseline_router.VersionGateTests.test_debug_output_before_exact_baseline_version_is_accepted) ... ok
+test_personal_branch_version_is_rejected_before_launch (test_start_pd_baseline_router.VersionGateTests.test_personal_branch_version_is_rejected_before_launch) ... ok
+test_version_suffix_or_debug_path_cannot_pass_as_exact_tag_version (test_start_pd_baseline_router.VersionGateTests.test_version_suffix_or_debug_path_cannot_pass_as_exact_tag_version) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.246s
+
+OK

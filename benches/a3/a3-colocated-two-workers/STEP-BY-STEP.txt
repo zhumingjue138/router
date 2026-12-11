@@ -1,0 +1,244 @@
+A3 双混部 worker：从现有容器开始的运行步骤
+日期：2026-12-10
+
+一、部署位置与前提
+
+本包放 router-blog 下面，和 v6 包并列，不放进某个 Router 的源码目录。
+112 和 113 使用相同绝对路径。例如：
+  /home/xxx/router-blog/a3-colocated-two-workers
+  /home/xxx/router-blog/a3-pd-two-routers          （原 v6，保持不变）
+
+以下 BLOG_ROOT 从你真实的 router-blog 目录取值，不需要改成示例里的 xxx。
+两台容器仍是 router-blog-fix2，--network=host，挂载 /home，映射全部 16 个 NPU。
+两边模型都在 /home/models/Eco-Tech/DeepSeek-V4.1-Flash-1017-w4a8。
+容器内沿用已经安装好补丁的 vLLM 0.32.0 / vLLM Ascend；不重装覆盖 editable 源码。
+112 容器有 AgentX 1.0.14、transformers 5.19.0。
+112 宿主机需要 Python 3.10+、docker、ssh；113 宿主机需要 docker、ssh 服务。
+112 宿主机能够免密 SSH root@10.145.22.113:22。
+先停止旧实验控制器，以及两台容器里手动拉起的 worker / Router / AgentX。
+本包遇到端口占用会报错，不会杀掉先前已有的无关进程。
+
+二、112 宿主机：解压、同步同一份包
+
+cd 到真实 router-blog 目录后执行：
+
+  export BLOG_ROOT="$PWD"
+  unzip a3-colocated-two-workers-v1.zip -d "$BLOG_ROOT"
+  export MIX_KIT="$BLOG_ROOT/a3-colocated-two-workers"
+  export RESULT_ROOT="$BLOG_ROOT/agentx-a3/colocated-two-workers"
+  mkdir -p "$RESULT_ROOT"
+
+  ssh -p 22 -o BatchMode=yes root@10.145.22.113 true
+  scp -P 22 -r "$MIX_KIT" "root@10.145.22.113:$BLOG_ROOT/"
+
+  docker inspect -f '{{.State.Running}} {{.HostConfig.NetworkMode}}' router-blog-fix2
+  ssh -p 22 root@10.145.22.113 \
+    "docker inspect -f '{{.State.Running}} {{.HostConfig.NetworkMode}}' router-blog-fix2"
+
+两次 inspect 都应显示 true host。
+
+  docker exec router-blog-fix2 test -f "$MIX_KIT/node_control.py"
+  ssh -p 22 root@10.145.22.113 \
+    "docker exec router-blog-fix2 test -f '$MIX_KIT/node_control.py'"
+
+后续修改任何 Python 文件都要重新同步两边。本包会校验两边脚本 SHA256。
+IP、网卡、容器名或 AgentX 路径不同就先编辑 matrix.json，再同步。
+默认 worker112=10.145.22.112，worker113=10.145.22.113，网卡 enp196s0f0。
+
+三、112 容器：准备 Router（已经有 v6 固定二进制时直接复用）
+
+控制器先找 router-colocated-bins/<场景>-binary.txt，找不到则找
+router-pd-bins/<场景>-binary.txt。不是按当前目录猜 target/release 的位置。
+二进制旁必须有原构建脚本产生的同名 .json 凭据，版本/提交/SHA256 都要匹配。
+
+在 112 宿主机执行以下只读检查（变量由上一节继承）：
+
+  docker exec -i -e BLOG_ROOT="$BLOG_ROOT" -e MIX_KIT="$MIX_KIT" router-blog-fix2 python3 - <<'PY'
+  import os, sys
+  from pathlib import Path
+  sys.path.insert(0, os.environ['MIX_KIT'])
+  from build_routers import verify
+  from run_matrix import binary_path
+  from mixed_config import read
+  config = read(Path(os.environ['MIX_KIT']) / 'matrix.json')
+  for arm in ('both', 'consistent_hash'):
+      binary = binary_path(config, arm)
+      receipt = verify(binary, arm)
+      print(arm, binary, receipt['version'], receipt['source_commit'], receipt['sha256'])
+  PY
+
+检查通过就不需要重新构建。both 使用与 v6 相同的固定个人提交 52b3662...，
+不能把旧 d6d2811... 二进制改名后当作新版本。
+
+只有缺少对应二进制时才执行构建。仍从 112 宿主机用 docker exec：
+
+  docker exec router-blog-fix2 python3 "$MIX_KIT/build_routers.py" both \
+    --blog-root "$BLOG_ROOT"
+  docker exec router-blog-fix2 python3 "$MIX_KIT/build_routers.py" consistent_hash \
+    --blog-root "$BLOG_ROOT"
+
+默认源码位置：
+  both:            $BLOG_ROOT/router-pd-refactor-52b3662/router
+  consistent_hash: $BLOG_ROOT/router-0-1-15/router
+默认输出：$BLOG_ROOT/router-colocated-bins。
+源码目录已存在但提交不匹配时会拒绝构建，不会替你切换已有分支；用新的 --source-dir。
+真实编译命令：cargo build --release --locked --bin vllm-router --message-format=json-render-diagnostics。
+构建脚本从 Cargo 输出读取真实 executable 路径，复制到独立固定快照并保存凭据。
+不需要在 113 构建 Router。
+
+四、业务 TCP 连通性
+
+112 上的 Router 必须能访问两台 worker 的：
+  HTTP 8900；gRPC 18590；KV 事件 23500-23503；事件重放 23510-23513。
+113 需要允许来自 10.145.22.112 的这些 TCP 连接。
+Router 和 Prometheus 在 112 容器 loopback 18490 / 28510，无需对外放开。
+本包不使用原 PD 分离的 7100/17100/30100 等端口，也不需要 Mooncake 动态 RPC 端口。
+跨机不传 KV 张量，不需要靠两机 NPU RoCE 口搬运 KV。
+只跑软件层的健康检查不能证明模型请求成功，因此要执行下一节 probe。
+
+五、112 宿主机：先验证两个场景（推荐）
+
+可选：先看生成配置，不接触 Docker / SSH / 模型：
+
+  python3 "$MIX_KIT/run_matrix.py" --dry-run
+
+然后真实启动两个 worker 并验证请求：
+
+  python3 -u "$MIX_KIT/run_matrix.py" \
+    --arms both consistent_hash --concurrencies 8 --probe-only
+
+顺序是 both 一组、consistent_hash 一组，每一组都冷启动两台 worker 和 Router。
+probe 固定最多 4 波、每波 8 个并行小请求；这里的 C8 是目录标签。
+不会运行 AgentX，也不会消耗每组 3600 秒的正式测量时间。
+成功总结应显示 2 probes、0 failed；两组 status.json 都是 probe_passed。
+每组结束会自动停止本组进程，不需要你提前手动启动 worker / Router。
+
+若只想确认拉起、布局和 8 个 DP 注册目标，用：
+
+  python3 -u "$MIX_KIT/run_matrix.py" \
+    --arms both consistent_hash --concurrencies 8 --startup-check-only
+
+startup_checked 没有发模型请求，不能替代 probe_passed。
+
+六、112 宿主机：后台正式跑两种场景、四个并发
+
+probe 通过后执行：
+
+  export LAUNCH_LOG="$RESULT_ROOT/controller-$(date +%Y%m%d-%H%M%S).log"
+  nohup python3 -u "$MIX_KIT/run_matrix.py" --continue-on-error \
+    > "$LAUNCH_LOG" 2>&1 < /dev/null &
+  echo $! > "$LAUNCH_LOG.pid"
+  tail -f "$LAUNCH_LOG"
+
+顺序：both C8/C32/C64/C128，然后 consistent_hash C8/C32/C64/C128，共 8 组。
+--continue-on-error：某组失败后先清理、保留日志，再跑下一组。
+如果清理失败，会停止整个矩阵，避免残留进程影响下一组。
+移除此参数则第一组失败就停止。退出码非 0 表示至少一组失败或控制器异常。
+
+只跑一个场景：
+
+  nohup bash "$MIX_KIT/run_both.sh" --continue-on-error \
+    > "$RESULT_ROOT/both-controller.log" 2>&1 < /dev/null &
+
+或：
+
+  nohup bash "$MIX_KIT/run_consistent_hash.sh" --continue-on-error \
+    > "$RESULT_ROOT/hash-controller.log" 2>&1 < /dev/null &
+
+以上三种入口选一种，不要同时启动多个矩阵。脚本会切换对应 Router 快照，
+无需改全局 PATH 或替换另一份 Router 的 target/release 二进制。
+
+时间预算：
+  每组 worker 拉起最多 36000 秒，两台都启动后一起等待。
+  HTTP/gRPC ready 后，both 布局采集额外最多 180 秒（同时仍受 worker 总上限约束）。
+  Router ready 最多 600 秒。
+  probe 总预算 600 秒，监督器额外留 30 秒收尾。
+  正式 AgentX profiling 3600 秒，含准备/下载/排空的客户端总预算 10800 秒。
+  组间停 30 秒。没有另加整个 8 组矩阵的全局超时。
+  正式 profiling 合计 8 小时，再加模型启动、客户端准备和排空时间。
+  可用 --duration / --client-timeout 等覆盖，--help 查看全部参数。
+
+冷启动指每组新建两个 vLLM 服务、Router、AgentX，清空进程内缓存。
+不清 OS 文件缓存、编译缓存、数据集 mmap 缓存，不重启容器或 NPU。
+正式测量前不自动发 probe 请求；probe 和正式测量属于不同的冷启动矩阵。
+
+七、查看本组 CLI、进度与成功依据
+
+112 宿主机：
+
+  export MATRIX="$(cat "$RESULT_ROOT/latest-matrix.txt")"
+  cat "$MATRIX/plan.json"
+  export RUN="$MATRIX/both/01-both-c8"
+  python3 "$MIX_KIT/show_commands.py" "$RUN"
+  cat "$RUN/status.json"
+  tail -n 80 "$RUN/router.log"
+  tail -n 80 "$RUN/workers/worker112/worker.log"
+
+113 worker 的实时日志仍在 113 相同绝对目录，可以这样查看：
+
+  ssh -p 22 root@10.145.22.113 \
+    "tail -n 80 '$RUN/workers/worker113/worker.log'"
+
+本组结束后，112 收集好的远端日志：
+
+  tar -xOzf "$RUN/worker113-raw.tar.gz" ./worker.log | tail -n 80
+  cat "$RUN/worker-coverage.json"
+  cat "$RUN/observation-after.json"
+
+关键产物：
+  plan.json                         整个矩阵的顺序、场景、并发、路径、总参数
+  <场景>/versions.json              两台 worker 组件版本、源码提交、Router 凭据
+  <组>/worker112-launch.json        112 worker 完整 argv / 环境 / 启动 topic
+  <组>/worker113-launch.json        113 worker 完整 argv / 环境 / 启动 topic
+  <组>/snapshots/<worker>/          本次 worker 布局、容量、原始采集文件
+  <组>/configuration.json           Router 完整 argv、策略、两组基础地址
+  <组>/program-config.json          both 调度参数，容量取两机观测到的保守下限
+  <组>/kv-event-expectations.json   both 的 8 组事件/重放/topic 对应关系
+  <组>/client-command.json          AgentX 原始 profile CLI
+  <组>/client-environment.json      AgentX 运行环境；临时 IPC 目录为短 /tmp 路径
+  <组>/worker-coverage.json         两台成功请求计数 before/after/deltas
+  <组>/metrics/                    原始 Prometheus、/workers 注册表等
+  <组>/artifacts/profile_export_aiperf.json
+  <组>/status.json / agentx.exitcode
+  matrix-summary.json / matrix.exitcode
+
+一致性 hash 的官方 0.1.15 在 DP 模式代理 /v1/models 有兼容问题；
+本包检查各 worker 的 /v1/models、Router 的 /workers 和真实模型请求，不依赖该代理接口。
+本包会拒绝只有一台 worker 收到成功请求的结果，或 both 没有 Program/KV 命中证据的结果。
+
+八、导出 CSV / 同并发一个 Excel sheet
+
+latest-matrix.txt 会被 dry-run/probe/正式运行更新；先确认它指向正式矩阵：
+
+  export MATRIX="$(cat "$RESULT_ROOT/latest-matrix.txt")"
+  cat "$MATRIX/matrix-summary.json"
+  python3 "$MIX_KIT/export_agentx_matrix.py" "$MATRIX" \
+    --output "$MATRIX/metrics_by_scenario.csv" --require-complete
+
+CSV：指标是行，8 组各一列。
+若需 XLSX，在做导出的 Python 环境装 openpyxl（不必改模型容器）：
+
+  python3 -m pip install openpyxl
+  python3 "$MIX_KIT/export_agentx_matrix.py" "$MATRIX" \
+    --output "$MATRIX/metrics_by_concurrency.xlsx" --require-complete
+
+得到 C8/C32/C64/C128 四个 sheet，每页并排显示 Program+KV 和 Consistent Hash。
+分两次运行两个场景时，也可同时传入两个矩阵目录；不要传同场景同并发的重复试验。
+失败/未完成的组保留空列和诊断，不会填零伪装成功。
+
+九、停止正在跑的矩阵
+
+112 宿主机读取当前正式矩阵的 controller.pid，核对确实是本控制器再发 TERM：
+
+  MATRIX="$(cat "$RESULT_ROOT/latest-matrix.txt")"
+  CONTROLLER_PID="$(cat "$MATRIX/controller.pid")"
+  ps -p "$CONTROLLER_PID" -o pid,args
+  kill -TERM "$CONTROLLER_PID"
+
+等待日志出现 owned jobs stopped 后再开始新实验。清理和两机归档可能需要数分钟。
+Ctrl-C 退出 tail -f 只会退出看日志，不会停止后台矩阵。
+清理按 PID、进程启动时间、boot-id 认领本组子进程，不执行全容器 pkill。
+如果 SSH 断连导致清理失败，先恢复连接并查看各 <worker>-job/state.json；
+在对应容器执行 node_control.py stop --job-dir '<该组的 worker-job 目录>' 重试清理。
+
+本包在本地完成离线测试，未在 A3 执行。实机最终以 probe、原始日志和正式产物为准。
