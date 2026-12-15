@@ -12,6 +12,92 @@ pip install pre-commit && pre-commit install
 
 ## Pipeline Files
 
+### PR comment selection (personal-branch preview)
+
+Comment `/ci` (or `/ci list`) to receive the jobs in the PR commit's
+`test-ready.yml`, `test-merge.yml`, and `test-nightly.yml`. Copy a command such
+as `/ci ready/grpc-pd-disagg-smoke` into a new comment to request one test.
+Keys and exact labels are case-sensitive. A tier prefix resolves duplicate
+labels. New YAML steps appear automatically; no browser extension or personal
+saved replies are required.
+
+The trusted pipeline entry handles comments instead of the checkout's Python
+bootstrap. It bypasses tier labels and
+changed-file filters, keeps the selected step's hardware and runtime settings,
+and includes its original build prerequisites. NVIDIA jobs include the CI
+image build even without a ready/nightly label. It does not upload unrelated
+test tiers. The existing label, merge, and scheduled paths are unchanged.
+Matrix steps, explicit skips, unknown conditions, and dependencies on other
+test steps are shown as unavailable individually. `ROCM_ONLY=1` still rejects
+NVIDIA requests. Editing a comment does not trigger a run.
+
+Local previews, which do not call GitHub or upload to Buildkite:
+
+```bash
+python .buildkite/scripts/comment_ci.py --preview
+python .buildkite/scripts/comment_ci.py --preview ready/grpc-pd-disagg-smoke
+```
+
+Enabling real comment builds also requires pipeline administration:
+
+- Enable **Build on new pull request comment**, command word `/ci`, with
+  **contains** matching, and send both **Issue comments** and **Pull requests**
+  webhook events. Disable the option that skips an existing PR commit/branch
+  build so multiple requests can run on one head.
+- Install this handler and its Python imports from one reviewed, pinned
+  revision in an agent-managed directory and virtual environment. In the
+  pipeline's trusted entry command, route `issue_comment` builds to:
+
+  ```bash
+  /opt/router-comment-ci/venv/bin/python -I \
+    /opt/router-comment-ci/.buildkite/scripts/comment_ci.py \
+    --pipeline-directory "$BUILDKITE_BUILD_CHECKOUT_PATH/.buildkite"
+  ```
+
+  Other events keep uploading `.buildkite/pipeline.yml` as before. Do not
+  execute the PR's `skip_docs.py`, `comment_ci.py`, or other Python code to
+  handle comments; `skip_docs.py` rejects a comment routed there by mistake.
+  The trusted handler loads only checkout YAML as data and rejects symlinks
+  in the configuration directory and files. Python `-I` excludes checkout
+  imports and `PYTHONPATH`. The hardware registry is also read as YAML data;
+  the renderer and validation logic come from the trusted installation.
+- On the trusted entry agents, disable repository local hooks
+  (`BUILDKITE_NO_LOCAL_HOOKS=true`) and use a trusted PATH and launcher. Keep
+  the GitHub token out of checkout, repository hooks, plugins, and build-wide
+  environment settings. Only the trusted handler process receives a
+  repository-scoped `CI_COMMENT_GITHUB_TOKEN`, with metadata read, pull
+  request read, and issue-comment write access. It removes that variable
+  from the upload subprocess to prevent PR YAML interpolation from forwarding
+  it to a test job. Never execute the token-bearing handler from the PR.
+- The handler requires repository `write` or `admin` permission (including
+  maintainers mapped to `write`), matching repository/PR identity, and the
+  current PR head SHA. Organization membership alone does not qualify.
+  Use PR-head checkout on the test pipeline; generated test-merge commits are
+  rejected by this preview. A trusted pre-checkout hook may additionally run
+  the same installed handler with `--authorize-only`, which fails for every
+  result other than successful authorization. Buildkite's native trusted-author
+  gate remains enabled. Replies encode the command's slash as an HTML entity
+  so their displayed commands do not retrigger the raw `/ci` contains matcher.
+- Keep regular and comment commit statuses separate. Turn off automatic
+  **Update commit statuses** and configure the existing pipeline's top-level
+  notifications, retaining its current regular context:
+
+  ```yaml
+  notify:
+    - github_commit_status:
+        context: buildkite/router
+      if: build.source_event != "issue_comment"
+    - github_commit_status:
+        context: buildkite/router-comment
+      if: build.source_event == "issue_comment"
+  ```
+
+The personal preview is not a live webhook deployment. Real webhook delivery,
+comment permissions, status isolation, and agent execution need validation on
+a configured test pipeline before this is enabled on the shared pipeline.
+
+### Regular pipelines
+
 `pipeline.yml` runs a lightweight CPU bootstrap, following
 [vllm-omni's diff-aware bootstrap](https://github.com/vllm-project/vllm-omni/blob/main/.buildkite/common/scripts/upload_pipeline.py).
 When every changed path is under `docs/`, ends in `.md`, or is
