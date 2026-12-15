@@ -12,6 +12,70 @@ pip install pre-commit && pre-commit install
 
 ## Pipeline Files
 
+### PR comment selection (personal-branch preview)
+
+Comment `/ci` (or `/ci list`) to receive the jobs in the PR commit's
+`test-ready.yml`, `test-merge.yml`, and `test-nightly.yml`. Copy a command such
+as `/ci ready/grpc-pd-disagg-smoke` into a new comment to request one test.
+Keys and exact labels are case-sensitive. A tier prefix resolves duplicate
+labels. New YAML steps appear automatically; no browser extension or personal
+saved replies are required.
+
+The comment path runs before docs-only detection. It bypasses tier labels and
+changed-file filters, keeps the selected step's hardware and runtime settings,
+and includes its original build prerequisites. NVIDIA jobs include the CI
+image build even without a ready/nightly label. It does not upload unrelated
+test tiers. The existing label, merge, and scheduled paths are unchanged.
+Matrix steps, explicit skips, unknown conditions, and dependencies on other
+test steps are shown as unavailable individually. `ROCM_ONLY=1` still rejects
+NVIDIA requests. Editing a comment does not trigger a run.
+
+Local previews, which do not call GitHub or upload to Buildkite:
+
+```bash
+python .buildkite/scripts/comment_ci.py --preview
+python .buildkite/scripts/comment_ci.py --preview ready/grpc-pd-disagg-smoke
+```
+
+Enabling real comment builds also requires pipeline administration:
+
+- Enable **Build on new pull request comment**, command word `/ci`, with
+  **contains** matching, and send both **Issue comments** and **Pull requests**
+  webhook events. Disable the option that skips an existing PR commit/branch
+  build so multiple requests can run on one head.
+- Provide a repository-scoped `CI_COMMENT_GITHUB_TOKEN` with metadata read,
+  pull request read, and issue-comment write access to the comment bootstrap.
+  Do not pass it as a build-wide environment variable or to test jobs.
+- Install a trusted copy of the authorization code on the bootstrap agents
+  and invoke `python /trusted/path/comment_ci.py --authorize-only` before
+  checking out an `issue_comment` pipeline entry. Provision its local imports
+  from the same reviewed revision. This gate must be agent-managed, outside
+  the PR checkout: PR-controlled scripts cannot enforce authorization against
+  a PR that changes those scripts. The normal bootstrap repeats the check.
+  Reject before checkout unless the commenter has repository `write` or
+  `admin` permission (including maintainers mapped to `write`). Organization
+  membership alone does not qualify. The repository, PR number, and current
+  head SHA must also match. Buildkite's native trusted-author gate remains on.
+- Keep regular and comment commit statuses separate. Turn off automatic
+  **Update commit statuses** and configure the existing pipeline's top-level
+  notifications, retaining its current regular context:
+
+  ```yaml
+  notify:
+    - github_commit_status:
+        context: buildkite/router
+      if: build.source_event != "issue_comment"
+    - github_commit_status:
+        context: buildkite/router-comment
+      if: build.source_event == "issue_comment"
+  ```
+
+The personal preview is not a live webhook deployment. Real webhook delivery,
+comment permissions, status isolation, and agent execution need validation on
+a configured test pipeline before this is enabled on the shared pipeline.
+
+### Regular pipelines
+
 `pipeline.yml` runs a lightweight CPU bootstrap, following
 [vllm-omni's diff-aware bootstrap](https://github.com/vllm-project/vllm-omni/blob/main/.buildkite/common/scripts/upload_pipeline.py).
 When every changed path is under `docs/`, ends in `.md`, or is
