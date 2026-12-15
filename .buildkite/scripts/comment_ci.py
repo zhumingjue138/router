@@ -10,13 +10,17 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from upload_pipeline import BUILDKITE_DIR, _Dumper, expand_steps, load_presets
+# The deployed handler runs with Python -I; only its installed, reviewed
+# sibling modules may be imported, never modules from the PR checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upload_pipeline import BUILDKITE_DIR, _Dumper, expand_steps, load_presets  # noqa: E402
 
 TIERS = ("ready", "merge", "nightly")
 NVIDIA_IF = 'build.env("ROCM_ONLY") != "1"'
@@ -94,10 +98,21 @@ def _candidates(steps, tier, parents=()):
             yield {"tier": tier, "selector": selector, "step": step, "reason": reason}
 
 
+def _configuration_path(directory: Path, name: str) -> Path:
+    path = directory / name
+    if (
+        directory.is_symlink()
+        or path.is_symlink()
+        or path.resolve().parent != directory.resolve()
+    ):
+        raise ValueError("comment CI configuration must not follow symbolic links")
+    return path
+
+
 def catalog(directory: Path = BUILDKITE_DIR) -> list[dict[str, Any]]:
     jobs = []
     for tier in TIERS:
-        path = directory / f"test-{tier}.yml"
+        path = _configuration_path(directory, f"test-{tier}.yml")
         if not path.is_file():
             continue
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -131,7 +146,9 @@ def select_job(selector: str, jobs: list[dict[str, Any]]) -> dict[str, Any]:
 
 def render_job(job: dict[str, Any], directory: Path = BUILDKITE_DIR) -> str:
     bootstrap = yaml.safe_load(
-        (directory / "bootstrap-upload-steps.yml").read_text(encoding="utf-8")
+        _configuration_path(directory, "bootstrap-upload-steps.yml").read_text(
+            encoding="utf-8"
+        )
     )
     by_key = {
         step.get("key"): step for step in bootstrap["steps"] if isinstance(step, dict)
@@ -162,13 +179,15 @@ def render_job(job: dict[str, Any], directory: Path = BUILDKITE_DIR) -> str:
         "env": {**bootstrap.get("env", {}), **job["env"]},
         "steps": [*prerequisites, step],
     }
-    document["steps"] = expand_steps(document["steps"], load_presets())
+    document["steps"] = expand_steps(
+        document["steps"],
+        load_presets(_configuration_path(directory, "ci_mirror_hardwares.yml")),
+    )
     return yaml.dump(document, Dumper=_Dumper, sort_keys=False, allow_unicode=True)
 
 
 def _inline(value: str) -> str:
-    fence = "`" * (max((len(run) for run in re.findall(r"`+", value)), default=0) + 1)
-    return f"{fence} {value.replace(chr(10), ' ')} {fence}"
+    return f"<code>{html.escape(value)}</code>"
 
 
 def list_reply(jobs: list[dict[str, Any]], commit: str) -> str:
@@ -211,6 +230,14 @@ def github_request(method: str, path: str, token: str, body=None):
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
+
+
+def _reply(path: str, token: str, body: str) -> None:
+    # Render the command normally without matching Buildkite's raw /ci trigger.
+    body = re.sub(
+        r"/ci", lambda match: "&#47;" + match[0][1:], body, flags=re.IGNORECASE
+    )
+    github_request("POST", path, token, {"body": body})
 
 
 def authorize_comment(payload: dict[str, Any], env: dict[str, str]):
@@ -259,49 +286,61 @@ def authorize_comment(payload: dict[str, Any], env: dict[str, str]):
     return repository, number, commit, token, match[1]
 
 
-def handle_comment(payload: dict[str, Any], env: dict[str, str]) -> str:
-    """Consume one created comment; untrusted comments cannot upload a pipeline."""
+def handle_comment(
+    payload: dict[str, Any], env: dict[str, str], directory: Path = BUILDKITE_DIR
+) -> str:
+    """Run trusted agent code; read checkout YAML without importing its code."""
     authorized = authorize_comment(payload, env)
     if authorized is None:
         return "ignored"
     repository, number, commit, token, selector = authorized
     reply_path = f"/repos/{repository}/issues/{number}/comments"
-    jobs = catalog()
+    jobs = catalog(directory)
     if selector is None or selector == "list":
-        github_request("POST", reply_path, token, {"body": list_reply(jobs, commit)})
+        _reply(reply_path, token, list_reply(jobs, commit))
         return "listed"
     try:
         job = select_job(selector, jobs)
         if job["step"].get("if") and env.get("ROCM_ONLY") == "1":
             raise ValueError("this NVIDIA job is unavailable when ROCM_ONLY=1")
-        content = render_job(job)
+        content = render_job(job, directory)
     except ValueError as exc:
-        github_request("POST", reply_path, token, {"body": f"Router CI: {exc}."})
+        _reply(reply_path, token, f"Router CI: {exc}.")
         raise
+    upload_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != "CI_COMMENT_GITHUB_TOKEN"
+    }
     subprocess.run(
-        ["buildkite-agent", "pipeline", "upload"], input=content, text=True, check=True
+        ["buildkite-agent", "pipeline", "upload"],
+        input=content,
+        text=True,
+        check=True,
+        env=upload_env,
     )
-    github_request(
-        "POST",
+    _reply(
         reply_path,
         token,
-        {
-            "body": f"Router CI scheduled {_inline(selector)} for {_inline(commit[:12])}."
-        },
+        f"Router CI scheduled {_inline(selector)} for {_inline(commit[:12])}.",
     )
     return "scheduled"
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pipeline-directory", type=Path, default=BUILDKITE_DIR)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--authorize-only", action="store_true")
     modes.add_argument("--preview", nargs="?", const="", metavar="JOB")
     args = parser.parse_args(argv)
     if args.preview is not None:
-        jobs = catalog()
+        jobs = catalog(args.pipeline_directory)
         if args.preview:
-            print(render_job(select_job(args.preview, jobs)), end="")
+            print(
+                render_job(select_job(args.preview, jobs), args.pipeline_directory),
+                end="",
+            )
         else:
             commit = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], text=True
@@ -315,9 +354,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     if args.authorize_only:
         authorized = authorize_comment(json.loads(webhook), dict(os.environ))
-        result = "authorized" if authorized is not None else "ignored"
+        if authorized is None:
+            raise SystemExit("comment is not an authorized /ci request")
+        result = "authorized"
     else:
-        result = handle_comment(json.loads(webhook), dict(os.environ))
+        result = handle_comment(
+            json.loads(webhook), dict(os.environ), args.pipeline_directory
+        )
     print(f"Router comment CI: {result}")
 
 

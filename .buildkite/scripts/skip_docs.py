@@ -28,10 +28,9 @@ def docs_only_change(env: Mapping[str, str]) -> bool:
 
 def main() -> None:
     if os.environ.get("BUILDKITE_GITHUB_EVENT") == "issue_comment":
-        from comment_ci import main as comment_main
-
-        comment_main([])
-        return
+        raise SystemExit(
+            "PR comment builds require the agent-managed trusted comment CI entry"
+        )
     if docs_only_change(os.environ):
         print("Docs-only change: skipping Buildkite builds and tests.", flush=True)
         return

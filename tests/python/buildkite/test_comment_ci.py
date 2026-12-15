@@ -1,7 +1,10 @@
 """Comment CI discovery, authorization, and single-test pipeline regression cases."""
 
 import copy
+import html
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +50,7 @@ def github(monkeypatch):
         calls.append((method, path, body))
         if method == "POST":
             assert path == "/repos/example/router/issues/123/comments"
+            assert "/ci" not in body["body"].lower()
             return {"id": 456}
         if path.endswith("/permission"):
             return {"permission": "write", "role_name": "write"}
@@ -61,9 +65,10 @@ def github(monkeypatch):
 def uploads(monkeypatch):
     pipelines = []
 
-    def run(command, *, input, text, check):
+    def run(command, *, input, text, check, env):
         assert command == ["buildkite-agent", "pipeline", "upload"]
         assert text and check
+        assert "CI_COMMENT_GITHUB_TOKEN" not in env
         pipelines.append(yaml.safe_load(input))
 
     monkeypatch.setattr(comment_ci.subprocess, "run", run)
@@ -75,7 +80,7 @@ def test_list_current_jobs_without_builds(body, payload, request_env, github, up
     payload["comment"]["body"] = body
     assert comment_ci.handle_comment(payload, request_env) == "listed"
     assert not uploads
-    reply = github[-1][2]["body"]
+    reply = html.unescape(github[-1][2]["body"])
     assert "/ci ready/grpc-pd-disagg-smoke" in reply
     assert "/ci ready/pd-disagg-smoke" in reply
     assert "/ci nightly/router-policy-perf-e2e" in reply
@@ -250,7 +255,7 @@ def test_selection_does_not_mutate_original_job():
     assert jobs == original
 
 
-def test_comment_bootstrap_bypasses_docs_only_and_normal_upload(
+def test_checkout_bootstrap_rejects_comments_without_running_pr_handler(
     payload, request_env, github, uploads, monkeypatch
 ):
     for key, value in request_env.items():
@@ -261,14 +266,9 @@ def test_comment_bootstrap_bypasses_docs_only_and_normal_upload(
         lambda env: pytest.fail("comment cannot be filtered by changed paths"),
     )
 
-    def webhook(command, **kwargs):
-        assert command == ["buildkite-agent", "meta-data", "get", "buildkite:webhook"]
-        return json.dumps(payload)
-
-    monkeypatch.setattr(comment_ci.subprocess, "check_output", webhook)
-    skip_docs.main()
-    assert not uploads
-    assert "grpc-pd-disagg-smoke" in github[-1][2]["body"]
+    with pytest.raises(SystemExit, match="agent-managed trusted"):
+        skip_docs.main()
+    assert not uploads and not github
 
 
 def test_trusted_precheckout_gate_only_reads_permissions_and_pr_head(
@@ -286,3 +286,101 @@ def test_trusted_precheckout_gate_only_reads_permissions_and_pr_head(
     assert len(github) == 2
     assert all(call[0] == "GET" for call in github)
     assert not uploads
+
+
+@pytest.mark.parametrize(
+    "body", ["please /ci", "/ci first\n/ci second", "ordinary comment"]
+)
+def test_precheckout_gate_rejects_unmatched_comments(
+    body, payload, request_env, github, uploads, monkeypatch
+):
+    payload["comment"]["body"] = body
+    for key, value in request_env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        comment_ci.subprocess,
+        "check_output",
+        lambda *args, **kwargs: json.dumps(payload),
+    )
+    with pytest.raises(SystemExit, match="not an authorized"):
+        comment_ci.main(["--authorize-only"])
+    assert not github and not uploads
+
+
+def test_comment_token_is_not_inherited_by_uploader(
+    payload, request_env, github, uploads, monkeypatch
+):
+    monkeypatch.setenv("CI_COMMENT_GITHUB_TOKEN", "test-token")
+    payload["comment"]["body"] = "/ci grpc-pd-disagg-smoke"
+    assert comment_ci.handle_comment(payload, request_env) == "scheduled"
+    assert len(uploads) == 1
+
+
+def test_trusted_handler_reads_checkout_yaml_without_importing_checkout_python(
+    tmp_path, payload, request_env, github, uploads
+):
+    (tmp_path / "test-ready.yml").write_text(
+        yaml.safe_dump({"steps": [{"key": "added-job", "command": "true"}]}),
+        encoding="utf-8",
+    )
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "comment_ci.py").write_text(
+        "raise AssertionError('PR code executed')", encoding="utf-8"
+    )
+    assert comment_ci.handle_comment(payload, request_env, tmp_path) == "listed"
+    assert "added-job" in github[-1][2]["body"]
+    assert not uploads
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows symlink creation requires a privilege"
+)
+@pytest.mark.parametrize("directory_link", [False, True])
+def test_checkout_configuration_symlinks_are_rejected(tmp_path, directory_link):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "test-ready.yml").write_text("steps: []", encoding="utf-8")
+    checkout = tmp_path / "checkout"
+    if directory_link:
+        checkout.symlink_to(outside, target_is_directory=True)
+    else:
+        checkout.mkdir()
+        (checkout / "test-ready.yml").symlink_to(outside / "test-ready.yml")
+    with pytest.raises(ValueError, match="symbolic links"):
+        comment_ci.catalog(checkout)
+
+
+def test_isolated_python_preview_ignores_checkout_modules_and_pythonpath(tmp_path):
+    (tmp_path / "test-ready.yml").write_text(
+        yaml.safe_dump({"steps": [{"key": "added-job", "command": "true"}]}),
+        encoding="utf-8",
+    )
+    (tmp_path / "bootstrap-upload-steps.yml").write_text("steps: []", encoding="utf-8")
+    (tmp_path / "ci_mirror_hardwares.yml").write_text(
+        "mirror_hardwares:\n  unused:\n    agents: {queue: cpu}\n", encoding="utf-8"
+    )
+    (tmp_path / "sitecustomize.py").write_text(
+        "raise SystemExit('PR sitecustomize executed')", encoding="utf-8"
+    )
+    (tmp_path / "upload_pipeline.py").write_text(
+        "raise SystemExit('PR module executed')", encoding="utf-8"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(Path(comment_ci.__file__).resolve()),
+            "--pipeline-directory",
+            str(tmp_path),
+            "--preview",
+            "added-job",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert yaml.safe_load(result.stdout)["steps"][0]["key"] == "added-job"
+    assert not result.stderr

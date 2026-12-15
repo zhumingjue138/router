@@ -55,13 +55,14 @@ def _represent_none(dumper: yaml.SafeDumper, _data: Any) -> Any:
 _Dumper.add_representer(type(None), _represent_none)
 
 
-def load_presets() -> dict[str, dict[str, Any]]:
-    if not HARDWARE_PATH.is_file():
-        raise SystemExit(f"missing mirror_hardwares registry: {HARDWARE_PATH}")
-    doc = yaml.safe_load(HARDWARE_PATH.read_text(encoding="utf-8"))
+def load_presets(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    path = HARDWARE_PATH if path is None else path
+    if not path.is_file():
+        raise SystemExit(f"missing mirror_hardwares registry: {path}")
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     presets = doc.get("mirror_hardwares") if isinstance(doc, dict) else None
     if not isinstance(presets, dict) or not presets:
-        raise SystemExit(f"mirror_hardwares must be a non-empty mapping in {HARDWARE_PATH}")
+        raise SystemExit(f"mirror_hardwares must be a non-empty mapping in {path}")
     return presets
 
 

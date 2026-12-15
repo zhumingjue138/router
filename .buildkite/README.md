@@ -21,7 +21,8 @@ Keys and exact labels are case-sensitive. A tier prefix resolves duplicate
 labels. New YAML steps appear automatically; no browser extension or personal
 saved replies are required.
 
-The comment path runs before docs-only detection. It bypasses tier labels and
+The trusted pipeline entry handles comments instead of the checkout's Python
+bootstrap. It bypasses tier labels and
 changed-file filters, keeps the selected step's hardware and runtime settings,
 and includes its original build prerequisites. NVIDIA jobs include the CI
 image build even without a ready/nightly label. It does not upload unrelated
@@ -43,19 +44,40 @@ Enabling real comment builds also requires pipeline administration:
   **contains** matching, and send both **Issue comments** and **Pull requests**
   webhook events. Disable the option that skips an existing PR commit/branch
   build so multiple requests can run on one head.
-- Provide a repository-scoped `CI_COMMENT_GITHUB_TOKEN` with metadata read,
-  pull request read, and issue-comment write access to the comment bootstrap.
-  Do not pass it as a build-wide environment variable or to test jobs.
-- Install a trusted copy of the authorization code on the bootstrap agents
-  and invoke `python /trusted/path/comment_ci.py --authorize-only` before
-  checking out an `issue_comment` pipeline entry. Provision its local imports
-  from the same reviewed revision. This gate must be agent-managed, outside
-  the PR checkout: PR-controlled scripts cannot enforce authorization against
-  a PR that changes those scripts. The normal bootstrap repeats the check.
-  Reject before checkout unless the commenter has repository `write` or
-  `admin` permission (including maintainers mapped to `write`). Organization
-  membership alone does not qualify. The repository, PR number, and current
-  head SHA must also match. Buildkite's native trusted-author gate remains on.
+- Install this handler and its Python imports from one reviewed, pinned
+  revision in an agent-managed directory and virtual environment. In the
+  pipeline's trusted entry command, route `issue_comment` builds to:
+
+  ```bash
+  /opt/router-comment-ci/venv/bin/python -I \
+    /opt/router-comment-ci/.buildkite/scripts/comment_ci.py \
+    --pipeline-directory "$BUILDKITE_BUILD_CHECKOUT_PATH/.buildkite"
+  ```
+
+  Other events keep uploading `.buildkite/pipeline.yml` as before. Do not
+  execute the PR's `skip_docs.py`, `comment_ci.py`, or other Python code to
+  handle comments; `skip_docs.py` rejects a comment routed there by mistake.
+  The trusted handler loads only checkout YAML as data and rejects symlinks
+  in the configuration directory and files. Python `-I` excludes checkout
+  imports and `PYTHONPATH`. The hardware registry is also read as YAML data;
+  the renderer and validation logic come from the trusted installation.
+- On the trusted entry agents, disable repository local hooks
+  (`BUILDKITE_NO_LOCAL_HOOKS=true`) and use a trusted PATH and launcher. Keep
+  the GitHub token out of checkout, repository hooks, plugins, and build-wide
+  environment settings. Only the trusted handler process receives a
+  repository-scoped `CI_COMMENT_GITHUB_TOKEN`, with metadata read, pull
+  request read, and issue-comment write access. It removes that variable
+  from the upload subprocess to prevent PR YAML interpolation from forwarding
+  it to a test job. Never execute the token-bearing handler from the PR.
+- The handler requires repository `write` or `admin` permission (including
+  maintainers mapped to `write`), matching repository/PR identity, and the
+  current PR head SHA. Organization membership alone does not qualify.
+  Use PR-head checkout on the test pipeline; generated test-merge commits are
+  rejected by this preview. A trusted pre-checkout hook may additionally run
+  the same installed handler with `--authorize-only`, which fails for every
+  result other than successful authorization. Buildkite's native trusted-author
+  gate remains enabled. Replies encode the command's slash as an HTML entity
+  so their displayed commands do not retrigger the raw `/ci` contains matcher.
 - Keep regular and comment commit statuses separate. Turn off automatic
   **Update commit statuses** and configure the existing pipeline's top-level
   notifications, retaining its current regular context:
