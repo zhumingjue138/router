@@ -126,6 +126,136 @@ def test_exact_label_selects_the_two_gpu_smoke(comment_run):
     assert "ready and L4 and cards_2" in str(job["command"])
 
 
+def test_multiple_gpu_jobs_share_builds_without_serializing_tests(comment_run):
+    result, uploads = comment_run(
+        "/ci ready/pd-disagg-smoke\n/ci ready/grpc-pd-disagg-smoke",
+        bootstrap=True,
+    )
+    assert result == 0
+    (pipeline,) = uploads
+    assert [step["key"] for step in pipeline["steps"]] == [
+        "build",
+        "image-build",
+        "pd-disagg-smoke",
+        "grpc-pd-disagg-smoke",
+    ]
+    for job in pipeline["steps"][2:]:
+        assert set(job["depends_on"]) == {"build", "image-build"}
+
+
+def test_one_comment_can_select_cpu_cuda_and_rocm_across_tiers(comment_run):
+    result, uploads = comment_run(
+        "/ci ready/:rust: Rust Unit Tests\n"
+        "/ci merge/pd-disagg-moriio-smoke-job\n"
+        "/ci nightly/grpc-pd-disagg-test",
+        bootstrap=True,
+    )
+    assert result == 0
+    (pipeline,) = uploads
+    build, image, cpu, rocm, cuda = pipeline["steps"]
+    assert (build["key"], image["key"]) == ("build", "image-build")
+    assert cpu["label"] == ":rust: Rust Unit Tests"
+    assert rocm["key"] == "pd-disagg-moriio-smoke-job"
+    assert cuda["key"] == "grpc-pd-disagg-test"
+    assert cpu["depends_on"] == rocm["depends_on"] == ["build"]
+    assert set(cuda["depends_on"]) == {"build", "image-build"}
+    assert "RUST_IMAGE" in pipeline["env"]
+    assert "ROCM_VLLM_IMAGE" in pipeline["env"]
+
+
+def test_multiple_cpu_jobs_do_not_add_an_image_build(comment_run):
+    result, uploads = comment_run(
+        "/ci ready/:rust: Rust Unit Tests\n/ci nightly/:rust: Rust Unit Tests"
+    )
+    assert result == 0
+    (pipeline,) = uploads
+    build, ready, nightly = pipeline["steps"]
+    assert build["key"] == "build"
+    assert ready["label"] == nightly["label"] == ":rust: Rust Unit Tests"
+    assert ready["depends_on"] == nightly["depends_on"] == ["build"]
+    assert "if" not in nightly
+
+
+def test_repeated_keys_tier_prefixes_and_labels_select_each_job_once(comment_run):
+    result, uploads = comment_run(
+        "/ci grpc-pd-disagg-smoke\n"
+        "/ci ready/grpc-pd-disagg-smoke\n"
+        "/ci :satellite: gRPC P/D Disaggregation Smoke (2 GPUs)"
+    )
+    assert result == 0
+    (pipeline,) = uploads
+    assert [step["key"] for step in pipeline["steps"]] == [
+        "build",
+        "image-build",
+        "grpc-pd-disagg-smoke",
+    ]
+
+
+def test_multiline_comments_allow_blank_lines_crlf_and_outer_whitespace(comment_run):
+    result, uploads = comment_run(
+        " \r\n /ci pd-disagg-smoke \r\n\r\n\t/ci grpc-pd-disagg-smoke\t\r\n"
+    )
+    assert result == 0
+    assert [step["key"] for step in uploads[0]["steps"][-2:]] == [
+        "pd-disagg-smoke",
+        "grpc-pd-disagg-smoke",
+    ]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["unknown-job", ":rust: Rust Unit Tests", "pd-disagg-moriio-test"],
+)
+@pytest.mark.parametrize("invalid_first", [False, True])
+def test_one_invalid_selection_rejects_the_entire_batch(
+    invalid, invalid_first, comment_run
+):
+    lines = ["/ci pd-disagg-smoke", f"/ci {invalid}"]
+    if invalid_first:
+        lines.reverse()
+    result, uploads = comment_run("\n".join(lines), bootstrap=True)
+    assert result == 1
+    assert not uploads
+
+
+def test_rocm_only_rejects_the_whole_cpu_and_cuda_batch(comment_run, monkeypatch):
+    monkeypatch.setenv("ROCM_ONLY", "1")
+    result, uploads = comment_run(
+        "/ci ready/:rust: Rust Unit Tests\n/ci pd-disagg-smoke"
+    )
+    assert result == 1
+    assert not uploads
+
+
+@pytest.mark.parametrize("python_tiers", [("ready", "nightly"), ("nightly", "ready")])
+def test_python_jobs_sharing_artifacts_cannot_run_together(
+    python_tiers, comment_run, capsys
+):
+    body = "/ci pd-disagg-smoke\n" + "\n".join(
+        f"/ci {tier}/:python: Python Tests" for tier in python_tiers
+    )
+    result, uploads = comment_run(body, bootstrap=True)
+    assert result == 1
+    assert not uploads
+    assert "share a build directory" in capsys.readouterr().err
+
+
+def test_one_python_job_can_be_deduplicated_and_combined_with_other_tests(comment_run):
+    result, uploads = comment_run(
+        "/ci ready/:python: Python Tests\n"
+        "/ci ready/:python: Python Tests\n"
+        "/ci nightly/:rust: Rust Unit Tests\n"
+        "/ci grpc-pd-disagg-smoke"
+    )
+    assert result == 0
+    (pipeline,) = uploads
+    assert len(pipeline["steps"]) == 5
+    python, rust, cuda = pipeline["steps"][2:]
+    assert python["label"] == ":python: Python Tests"
+    assert rust["label"] == ":rust: Rust Unit Tests"
+    assert cuda["key"] == "grpc-pd-disagg-smoke"
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -135,7 +265,9 @@ def test_exact_label_selects_the_two_gpu_smoke(comment_run):
         "/ci :rust: Rust Unit Tests",
         "/ci pd-disagg-moriio-test",
         "/ci pd-disagg-moriio-rdma-test",
-        "/ci pd-disagg-smoke\n/ci grpc-pd-disagg-smoke",
+        "/ci pd-disagg-smoke\nthanks",
+        "/ci pd-disagg-smoke\n/ci",
+        "/ci pd-disagg-smoke grpc-pd-disagg-smoke",
         "please /ci pd-disagg-smoke",
         "/ci-cuda pd-disagg-smoke",
     ],
@@ -209,16 +341,94 @@ def test_regular_events_still_upload_the_original_bootstrap(event, monkeypatch):
         ({"parallelism": 2}, "multiple jobs"),
     ],
 )
-def test_selection_rejects_unsupported_target(
-    tmp_path, extra, error
-):
+def test_selection_rejects_unsupported_target(tmp_path, extra, error):
     step = {"key": "example", "command": "true", **extra}
     for tier in ("ready", "merge", "nightly"):
         (tmp_path / f"test-{tier}.yml").write_text(
             yaml.safe_dump({"steps": [step] if tier == "ready" else []}),
             encoding="utf-8",
         )
+    bootstrap = tmp_path / "bootstrap-upload-steps.yml"
+    bootstrap.write_text("steps: []\n", encoding="utf-8")
     with pytest.raises(ValueError, match=error):
-        upload_pipeline.render_comment_job(
-            "example", tmp_path / "bootstrap-upload-steps.yml"
+        upload_pipeline.render_comment_jobs(["example"], bootstrap)
+
+
+@pytest.fixture
+def sample_pipelines(tmp_path):
+    bootstrap = tmp_path / "bootstrap-upload-steps.yml"
+    bootstrap.write_text(
+        yaml.safe_dump({"env": {"VALUE": "bootstrap"}, "steps": []}),
+        encoding="utf-8",
+    )
+    for tier in ("ready", "merge", "nightly"):
+        (tmp_path / f"test-{tier}.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "env": {"VALUE": "pipeline"},
+                    "steps": [
+                        {
+                            "group": tier,
+                            "env": {"VALUE": "group", "GROUP": tier},
+                            "steps": [
+                                {
+                                    "key": f"{tier}-job",
+                                    "label": f"{tier} example",
+                                    "command": "true",
+                                    "env": {"VALUE": "job"},
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    return bootstrap
+
+
+def test_each_selected_job_preserves_its_inherited_environment(sample_pipelines):
+    pipeline = yaml.safe_load(
+        upload_pipeline.render_comment_jobs(
+            ["ready/ready-job", "nightly/nightly-job"], sample_pipelines
+        )
+    )
+    assert pipeline["env"] == {"VALUE": "pipeline"}
+    ready, nightly = pipeline["steps"]
+    assert ready["env"] == {"VALUE": "job", "GROUP": "ready"}
+    assert nightly["env"] == {"VALUE": "job", "GROUP": "nightly"}
+
+
+def test_conflicting_tier_environment_rejects_a_batch(sample_pipelines):
+    path = sample_pipelines.with_name("test-nightly.yml")
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["env"]["VALUE"] = "different"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="conflicting environment"):
+        upload_pipeline.render_comment_jobs(
+            ["ready/ready-job", "nightly/nightly-job"], sample_pipelines
+        )
+
+
+def test_environment_declared_in_only_one_tier_cannot_leak_to_other_jobs(
+    sample_pipelines,
+):
+    path = sample_pipelines.with_name("test-nightly.yml")
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["env"]["NIGHTLY_ONLY"] = "1"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="conflicting environment"):
+        upload_pipeline.render_comment_jobs(
+            ["ready/ready-job", "nightly/nightly-job"], sample_pipelines
+        )
+
+
+def test_conflicting_step_keys_are_not_deduplicated(sample_pipelines):
+    path = sample_pipelines.with_name("test-nightly.yml")
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["steps"][0]["steps"][0]["key"] = "ready-job"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="conflicting keys"):
+        upload_pipeline.render_comment_jobs(
+            ["ready/ready-job", "nightly/ready-job"], sample_pipelines
         )

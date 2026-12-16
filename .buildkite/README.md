@@ -12,17 +12,33 @@ pip install pre-commit && pre-commit install
 
 ## Pipeline Files
 
-### Run one job from a PR comment
+### Run selected jobs from a PR comment
 
 Following [vLLM-Omni #11294](https://github.com/vllm-project/vllm-omni/pull/11294),
-a trusted commenter can request one existing test with a new PR conversation
+a trusted commenter can request existing tests with a new PR conversation
 comment, for example `/ci grpc-pd-disagg-smoke`. Use a step's exact YAML `key`
 or `label` from `test-ready.yml`, `test-merge.yml`, or `test-nightly.yml`.
 Matching is case-sensitive. Prefix duplicate names with `ready/`, `merge/`,
 or `nightly/`, for example `/ci ready/:rust: Rust Unit Tests`.
 
-The bootstrap reads `buildkite:webhook` metadata and uploads the selected test
-with its existing build prerequisites. NVIDIA tests also include the CI image
+To select multiple tests in one comment, write one `/ci` command per line:
+
+```text
+/ci ready/pd-disagg-smoke
+/ci ready/grpc-pd-disagg-smoke
+/ci nightly/grpc-pd-disagg-test
+```
+
+Blank lines are allowed. Repeated selections, including a key and label that
+name the same test, run that test once. All selections are validated before
+anything is uploaded; an invalid selection rejects the entire request.
+Selected tiers must declare identical pipeline environments and use unique step
+keys. Select only one `Python Tests` job per comment: the ready and nightly
+variants share a build-scoped artifact directory and cannot run together.
+Comments must contain only `/ci` command lines and optional blank lines.
+
+The bootstrap reads `buildkite:webhook` metadata and uploads the selected tests
+with their shared build prerequisites once. NVIDIA tests also include the CI image
 build without requiring a ready/nightly label. The requested run bypasses
 docs-only and changed-file filtering and the tier uploader's label gate.
 The `ROCM_ONLY` exclusion remains in effect. Unknown or ambiguous names,

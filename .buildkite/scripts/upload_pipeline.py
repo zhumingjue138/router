@@ -194,9 +194,9 @@ def render(pipeline_path: Path, *, changed_files: list[str] | None = None) -> st
     )
 
 
-def _comment_job_selector() -> str:
+def _comment_job_selectors() -> list[str]:
     if not os.environ.get("BUILDKITE_PULL_REQUEST", "").isdecimal():
-        raise ValueError("single-job builds require a PR conversation comment")
+        raise ValueError("targeted builds require a PR conversation comment")
     webhook = subprocess.check_output(
         ["buildkite-agent", "meta-data", "get", "buildkite:webhook"],
         text=True,
@@ -204,12 +204,19 @@ def _comment_job_selector() -> str:
     )
     payload = json.loads(webhook)
     body = payload.get("comment", {}).get("body", "")
-    match = re.fullmatch(r"/ci[ \t]+([^\r\n]+)", body.strip())
-    if payload.get("action") != "created" or not match:
+    selectors = []
+    for line in body.strip().splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"/ci[ \t]+(.+)", line.strip())
+        if not match:
+            raise ValueError("expected one /ci <step key or exact YAML label> per line")
+        selectors.append(match[1].strip())
+    if payload.get("action") != "created" or not selectors:
         raise ValueError(
             "expected a new PR comment: /ci <step key or exact YAML label>"
         )
-    return match[1]
+    return selectors
 
 
 def _comment_steps(steps: list[Any], parents=()):
@@ -235,17 +242,15 @@ def _dependencies(value: Any) -> list[str]:
     raise ValueError("only named step dependencies support individual comment runs")
 
 
-def render_comment_job(selector: str, bootstrap_path: Path) -> str:
-    """Render one existing test and its build prerequisites, without tier filters."""
-    tiers = ("ready", "merge", "nightly")
+def _select_comment_job(selector: str, pipelines: dict[str, Any]):
+    tiers = tuple(pipelines)
     prefix, separator, name = selector.partition("/")
     if separator and prefix in tiers:
         tiers = (prefix,)
         selector = name
     matches = []
     for tier in tiers:
-        path = bootstrap_path.with_name(f"test-{tier}.yml")
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = pipelines[tier]
         for step, parents in _comment_steps(doc["steps"]):
             if selector in (step.get("key"), step.get("label")):
                 matches.append((tier, doc, copy.deepcopy(step), parents))
@@ -255,67 +260,106 @@ def render_comment_job(selector: str, bootstrap_path: Path) -> str:
         raise ValueError(
             "multiple steps match; use a unique key or a ready/, merge/, or nightly/ prefix"
         )
-    tier, doc, job, parents = matches[0]
-    if "matrix" in job or job.get("parallelism", 1) != 1:
-        raise ValueError("the selected step expands to multiple jobs")
-    uploader = f"upload-{tier}-pipeline"
-    nvidia_if = 'build.env("ROCM_ONLY") != "1"'
-    nightly_overlap = 'build.branch == pipeline.default_branch || !(build.pull_request.labels includes "ready")'
-    dependencies = []
-    job_env = {}
-    conditions = []
-    for entry in (*parents, job):
-        if entry.get("skip"):
-            raise ValueError("the selected step is explicitly skipped")
-        dependencies.extend(_dependencies(entry.get("depends_on")))
-        job_env.update(entry.get("env", {}))
-        condition = entry.get("if")
-        if condition is None:
-            continue
-        normalized = re.sub(r"\s+", "", str(condition))
-        if (
-            tier == "nightly"
-            and entry in parents
-            and normalized == re.sub(r"\s+", "", nightly_overlap)
-        ):
-            continue
-        if normalized != re.sub(r"\s+", "", nvidia_if):
-            raise ValueError(
-                "the selected step has a condition that cannot be bypassed"
-            )
-        if os.environ.get("ROCM_ONLY") == "1":
-            raise ValueError("NVIDIA jobs cannot run with ROCM_ONLY=1")
-        conditions.append(condition.strip())
-    if set(dependencies) - {uploader, "build", "image-build"}:
-        raise ValueError("the selected step depends on other test steps")
+    return matches[0]
+
+
+def render_comment_jobs(selectors: list[str], bootstrap_path: Path) -> str:
+    """Render selected tests once with shared build prerequisites, without tier filters."""
+    if not selectors:
+        raise ValueError("at least one test must be selected")
+    pipelines = {
+        tier: yaml.safe_load(
+            bootstrap_path.with_name(f"test-{tier}.yml").read_text(encoding="utf-8")
+        )
+        for tier in ("ready", "merge", "nightly")
+    }
     bootstrap = yaml.safe_load(bootstrap_path.read_text(encoding="utf-8"))
     by_key = {
         step.get("key"): step for step in bootstrap["steps"] if isinstance(step, dict)
     }
-    if uploader in dependencies:
-        dependencies = [
-            dependency for dependency in dependencies if dependency != uploader
-        ]
-        dependencies.extend(_dependencies(by_key[uploader].get("depends_on")))
-    if set(dependencies) - {"build", "image-build"}:
-        raise ValueError("the tier uploader requires unsupported build prerequisites")
-    if "image-build" in dependencies:
-        dependencies.append("build")
-    job["depends_on"] = list(dict.fromkeys(dependencies))
-    if job_env:
-        job["env"] = job_env
-    if conditions:
-        job["if"] = " && ".join(f"({condition})" for condition in conditions)
+    nvidia_if = 'build.env("ROCM_ONLY") != "1"'
+    nightly_overlap = 'build.branch == pipeline.default_branch || !(build.pull_request.labels includes "ready")'
+    jobs = []
+    seen = set()
+    tier_env = None
+    required = set()
+    for selector in selectors:
+        tier, doc, job, parents = _select_comment_job(selector, pipelines)
+        identity = (tier, job.get("key"), job.get("label"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if job.get("key") and any(other.get("key") == job["key"] for other in jobs):
+            raise ValueError("selected steps have conflicting keys")
+        if "matrix" in job or job.get("parallelism", 1) != 1:
+            raise ValueError("the selected step expands to multiple jobs")
+        uploader = f"upload-{tier}-pipeline"
+        dependencies = []
+        job_env = {}
+        conditions = []
+        for entry in (*parents, job):
+            if entry.get("skip"):
+                raise ValueError("the selected step is explicitly skipped")
+            dependencies.extend(_dependencies(entry.get("depends_on")))
+            job_env.update(entry.get("env", {}))
+            condition = entry.get("if")
+            if condition is None:
+                continue
+            normalized = re.sub(r"\s+", "", str(condition))
+            if (
+                tier == "nightly"
+                and entry in parents
+                and normalized == re.sub(r"\s+", "", nightly_overlap)
+            ):
+                continue
+            if normalized != re.sub(r"\s+", "", nvidia_if):
+                raise ValueError(
+                    "the selected step has a condition that cannot be bypassed"
+                )
+            if os.environ.get("ROCM_ONLY") == "1":
+                raise ValueError("NVIDIA jobs cannot run with ROCM_ONLY=1")
+            conditions.append(condition.strip())
+        if set(dependencies) - {uploader, "build", "image-build"}:
+            raise ValueError("the selected step depends on other test steps")
+        if uploader in dependencies:
+            dependencies = [
+                dependency for dependency in dependencies if dependency != uploader
+            ]
+            dependencies.extend(_dependencies(by_key[uploader].get("depends_on")))
+        if set(dependencies) - {"build", "image-build"}:
+            raise ValueError(
+                "the tier uploader requires unsupported build prerequisites"
+            )
+        if "image-build" in dependencies:
+            dependencies.append("build")
+        job["depends_on"] = list(dict.fromkeys(dependencies))
+        if job_env:
+            job["env"] = job_env
+        if job_env.get("KV_RELIABILITY_ARTIFACTS") == "1" and any(
+            other.get("env", {}).get("KV_RELIABILITY_ARTIFACTS") == "1"
+            for other in jobs
+        ):
+            raise ValueError(
+                "select only one Python Tests job per comment; "
+                "reliability artifacts share a build directory"
+            )
+        if conditions:
+            job["if"] = " && ".join(f"({condition})" for condition in conditions)
+        if tier_env is not None and tier_env != doc.get("env", {}):
+            raise ValueError("selected tiers have conflicting environment mappings")
+        tier_env = doc.get("env", {})
+        required.update(dependencies)
+        jobs.append(job)
     steps = []
     for key in ("build", "image-build"):
-        if key in dependencies:
+        if key in required:
             prerequisite = copy.deepcopy(by_key[key])
             if key == "image-build":
                 prerequisite["if"] = nvidia_if
             steps.append(prerequisite)
     selected = {
-        "env": {**bootstrap.get("env", {}), **doc.get("env", {})},
-        "steps": expand_steps([*steps, job], load_presets()),
+        "env": {**bootstrap.get("env", {}), **tier_env},
+        "steps": expand_steps([*steps, *jobs], load_presets()),
     }
     return yaml.dump(
         selected, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=1000
@@ -341,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
         and args.pipeline.resolve() == BUILDKITE_DIR / "bootstrap-upload-steps.yml"
     ):
         try:
-            content = render_comment_job(_comment_job_selector(), args.pipeline)
+            content = render_comment_jobs(_comment_job_selectors(), args.pipeline)
         except (ValueError, KeyError, subprocess.CalledProcessError) as exc:
             print(f"Comment CI: {exc}", file=sys.stderr)
             return 1
